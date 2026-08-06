@@ -26,6 +26,7 @@
     ],
     "exports": {
         ".": "./src/index.ts",
+        "./worker-layout": "./src/worker-layout.ts",
         "./*": "./src/*"
     },
     "main": "./src/index.ts",

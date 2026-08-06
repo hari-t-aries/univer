@@ -15,6 +15,7 @@
  */
 
 import {
+    BooleanNumber,
     ColumnSeparatorType,
     createDocumentModelWithStyle,
     DataStreamTreeTokenType,
@@ -26,8 +27,12 @@ import {
     PageOrientType,
     PositionedObjectLayoutType,
     SectionType,
+    TableAlignmentType,
+    TableRowHeightRule,
     TableSizeType,
+    TableTextWrapType,
     Univer,
+    VerticalAlignmentType,
     WrapTextType,
 } from '@univerjs/core';
 import { describe, expect, it, vi } from 'vitest';
@@ -35,6 +40,66 @@ import { DocumentSkeletonPageType, GlyphType, PageLayoutType } from '../../../..
 import { Vector2 } from '../../../../basics/vector2';
 import { DocumentViewModel } from '../../view-model/document-view-model';
 import { DocumentSkeleton } from '../doc-skeleton';
+
+function normalizeSkeleton(value: unknown): unknown {
+    if (typeof value === 'number' && Object.is(value, -0)) {
+        return 0;
+    }
+    if (value instanceof Map) {
+        return [...value.entries()]
+            .sort(([left], [right]) => String(left).localeCompare(String(right)))
+            .map(([key, entryValue]) => [key, normalizeSkeleton(entryValue)]);
+    }
+    if (Array.isArray(value)) {
+        return value.map(normalizeSkeleton);
+    }
+    if (value != null && typeof value === 'object') {
+        return Object.fromEntries(
+            Object.entries(value)
+                .filter(([key]) => key !== 'parent')
+                .map(([key, entryValue]) => [key, normalizeSkeleton(entryValue)])
+        );
+    }
+    return value;
+}
+
+function completeIncrementalLayout(skeleton: DocumentSkeleton, anchor?: number) {
+    const createSkeletonSpy = vi.spyOn(skeleton as any, '_createSkeleton');
+    const generation = skeleton.startIncrementalLayout({
+        reason: anchor == null ? 'initial' : 'edit',
+        anchor,
+    });
+    let progress = skeleton.stepIncrementalLayout(generation, 0);
+    for (let step = 0; step < 20_000 && !progress.complete; step++) {
+        progress = skeleton.stepIncrementalLayout(generation, 0);
+    }
+
+    expect(progress).toMatchObject({ complete: true, cancelled: false });
+    expect(createSkeletonSpy).not.toHaveBeenCalled();
+    return progress;
+}
+
+function expectIncrementalSkeletonToEqualSynchronous(
+    snapshot: ConstructorParameters<typeof DocumentDataModel>[0],
+    localeService: LocaleService,
+    anchor?: number
+) {
+    const synchronous = DocumentSkeleton.create(
+        new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))),
+        localeService
+    );
+    const incremental = DocumentSkeleton.create(
+        new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))),
+        localeService
+    );
+
+    synchronous.calculate();
+    completeIncrementalLayout(incremental, anchor);
+    expect(normalizeSkeleton(incremental.getSkeletonData())).toEqual(normalizeSkeleton(synchronous.getSkeletonData()));
+
+    incremental.dispose();
+    synchronous.dispose();
+}
 
 function createPage(type: DocumentSkeletonPageType, st: number, tableId = '') {
     const listGlyph = { st, ed: st, count: 1, width: 3, left: 0, xOffset: 0, content: '•', glyphType: GlyphType.LIST } as any;
@@ -740,7 +805,7 @@ describe('doc skeleton', () => {
         expect(body.section.columns).toHaveLength(2);
     });
 
-    it('does not restore a later continuous section into the anchored title section', () => {
+    it('keeps an anchored drawing and later continuous section structurally identical', () => {
         const firstTitleParagraph = `First title${DataStreamTreeTokenType.PARAGRAPH}`;
         const secondTitleParagraph = `Second title${DataStreamTreeTokenType.PARAGRAPH}`;
         const anchoredTitleParagraph = `Anchor${DataStreamTreeTokenType.CUSTOM_BLOCK}${DataStreamTreeTokenType.PARAGRAPH}`;
@@ -814,6 +879,19 @@ describe('doc skeleton', () => {
         expect(firstPageSections[1].columns).toHaveLength(2);
         expect(firstPageSections[0].columns[0].width).toBeGreaterThan(firstPageSections[1].columns[0].width);
 
+        const incremental = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
+        const incrementalCreateSkeletonSpy = vi.spyOn(incremental as any, '_createSkeleton');
+        const generation = incremental.startIncrementalLayout({ reason: 'initial' });
+        let progress = incremental.stepIncrementalLayout(generation, 0);
+        for (let step = 0; step < 1_000 && !progress.complete; step++) {
+            progress = incremental.stepIncrementalLayout(generation, 0);
+        }
+
+        expect(progress.complete).toBe(true);
+        expect(incrementalCreateSkeletonSpy).not.toHaveBeenCalled();
+        expect(normalizeSkeleton(incremental.getSkeletonData())).toEqual(normalizeSkeleton(skeleton.getSkeletonData()));
+
+        incremental.dispose();
         skeleton.dispose();
         univer.dispose();
     });
@@ -830,7 +908,9 @@ describe('doc skeleton', () => {
 
         const viewModel = new DocumentViewModel(documentModel);
         const skeleton = DocumentSkeleton.create(viewModel, localeService);
+        expect(skeleton.hasCompleteLayout()).toBe(false);
         skeleton.calculate();
+        expect(skeleton.hasCompleteLayout()).toBe(true);
 
         const skeletonData = skeleton.getSkeletonData();
         expect(skeletonData?.pages.length).toBeGreaterThan(0);
@@ -856,6 +936,561 @@ describe('doc skeleton', () => {
             expect(skeleton.findNodeByCharIndex(index as number)).toBeTruthy();
         }
 
+        skeleton.dispose();
+        univer.dispose();
+    });
+
+    it.each([
+        ['traditional', DocumentFlavor.TRADITIONAL],
+        ['modern', DocumentFlavor.MODERN],
+    ])('incremental %s layout converges to the synchronous skeleton', (_, documentFlavor) => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = Array.from(
+            { length: 18 },
+            (_, index) => `Paragraph ${index} contains enough words to wrap and exercise resumable document layout.\r`
+        ).join('');
+        const sourceModel = createDocumentModelWithStyle(content, {});
+        sourceModel.updateDocumentStyle({ documentFlavor });
+        const snapshot = structuredClone(sourceModel.getSnapshot());
+        const syncSkeleton = DocumentSkeleton.create(
+            new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))),
+            localeService
+        );
+        const incrementalSkeleton = DocumentSkeleton.create(
+            new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))),
+            localeService
+        );
+
+        syncSkeleton.calculate();
+        const generation = incrementalSkeleton.startIncrementalLayout({ anchor: Math.floor(content.length / 3) });
+        const progressSnapshots: ReturnType<DocumentSkeleton['stepIncrementalLayout']>[] = [];
+        for (let index = 0; index < 100; index++) {
+            const progress = incrementalSkeleton.stepIncrementalLayout(generation, 0);
+            progressSnapshots.push(progress);
+            if (progress.complete) {
+                break;
+            }
+        }
+
+        expect(progressSnapshots.some((progress) => !progress.complete)).toBe(true);
+        expect(progressSnapshots.at(-1)?.complete).toBe(true);
+        expect(progressSnapshots.at(-1)?.mode).toBe(documentFlavor === DocumentFlavor.MODERN ? 'continuous' : 'paginated');
+        expect(normalizeSkeleton(incrementalSkeleton.getSkeletonData())).toEqual(normalizeSkeleton(syncSkeleton.getSkeletonData()));
+
+        syncSkeleton.dispose();
+        incrementalSkeleton.dispose();
+        univer.dispose();
+    });
+
+    it('keeps a paginated body table structurally identical after incremental layout', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const T = DataStreamTreeTokenType;
+        const cellText = 'A long table cell keeps flowing across physical pages. '.repeat(80);
+        const tableStream = [
+            T.TABLE_START,
+            T.TABLE_ROW_START,
+            T.TABLE_CELL_START,
+            cellText,
+            T.PARAGRAPH,
+            T.SECTION_BREAK,
+            T.TABLE_CELL_END,
+            T.TABLE_ROW_END,
+            T.TABLE_END,
+        ].join('');
+        const trailingText = `Paragraph after the table.${T.PARAGRAPH}${T.SECTION_BREAK}`;
+        const dataStream = `${tableStream}${trailingText}`;
+        const cellParagraphIndex = 3 + cellText.length;
+        const snapshot = {
+            id: 'incremental-table-equivalence',
+            body: {
+                dataStream,
+                paragraphs: [
+                    { startIndex: cellParagraphIndex, paragraphId: 'cell-paragraph' },
+                    { startIndex: dataStream.length - 2, paragraphId: 'trailing-paragraph' },
+                ],
+                sectionBreaks: [
+                    { sectionId: 'cell-section', startIndex: cellParagraphIndex + 1 },
+                    { sectionId: 'body-section', startIndex: dataStream.length - 1 },
+                ],
+                tables: [{ startIndex: 0, endIndex: tableStream.length, tableId: 'body-table' }],
+            },
+            tableSource: {
+                'body-table': {
+                    tableId: 'body-table',
+                    align: TableAlignmentType.CENTER,
+                    indent: { v: 0 },
+                    textWrap: TableTextWrapType.NONE,
+                    position: {} as never,
+                    dist: { distT: 0, distB: 0, distL: 0, distR: 0 },
+                    size: { type: TableSizeType.SPECIFIED, width: { v: 220 } },
+                    tableColumns: [{ size: { type: TableSizeType.SPECIFIED, width: { v: 220 } } }],
+                    tableRows: [{
+                        repeatHeaderRow: BooleanNumber.FALSE,
+                        trHeight: {
+                            hRule: TableRowHeightRule.AUTO,
+                            val: { v: 0 },
+                        },
+                        tableCells: [{ vAlign: VerticalAlignmentType.TOP }],
+                    }],
+                },
+            },
+            documentStyle: {
+                documentFlavor: DocumentFlavor.TRADITIONAL,
+                pageSize: { width: 280, height: 220 },
+                marginTop: 20,
+                marginBottom: 20,
+                marginLeft: 20,
+                marginRight: 20,
+            },
+        };
+
+        expectIncrementalSkeletonToEqualSynchronous(snapshot, localeService, Math.floor(cellText.length / 2));
+
+        univer.dispose();
+    });
+
+    it('publishes a traditional first-open layout one stable page at a time', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = Array.from(
+            { length: 100 },
+            (_, index) => `Opening paragraph ${index} wraps onto compact physical pages.\r`
+        ).join('');
+        const documentModel = createDocumentModelWithStyle(content, {});
+        documentModel.updateDocumentDataPageSize(160, 180);
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
+
+        const generation = skeleton.startIncrementalLayout({ reason: 'initial' });
+        const publications: number[] = [];
+        let progress = skeleton.stepIncrementalLayout(generation, 0);
+        for (let index = 0; index < 500 && !progress.complete; index++) {
+            if (progress.didPublish) {
+                publications.push(progress.publishedPageCount);
+            }
+            progress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+        if (progress.didPublish) {
+            publications.push(progress.publishedPageCount);
+        }
+
+        expect(progress.complete).toBe(true);
+        expect(publications.length).toBeGreaterThan(2);
+        expect(publications[0]).toBe(1);
+        expect(publications.every((count, index) => index === 0 || count - publications[index - 1] === 1)).toBe(true);
+
+        skeleton.dispose();
+        univer.dispose();
+    });
+
+    it('publishes computed page backlog without advancing layout work', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = Array.from(
+            { length: 100 },
+            (_, index) => `Backlog paragraph ${index} wraps onto compact physical pages.\r`
+        ).join('');
+        const documentModel = createDocumentModelWithStyle(content, {});
+        documentModel.updateDocumentDataPageSize(160, 180);
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
+
+        const generation = skeleton.startIncrementalLayout({ reason: 'initial' });
+        const first = skeleton.stepIncrementalLayout(generation, 10_000);
+        const backlog = skeleton.publishIncrementalLayoutBacklog(generation);
+
+        expect(first.didPublish).toBe(true);
+        expect(first.publishedPageCount).toBe(1);
+        expect(first.processedBlockCount).toBe(first.totalBlockCount);
+        expect(backlog.didPublish).toBe(true);
+        expect(backlog.publishedPageCount).toBe(2);
+        expect(backlog.processedBlockCount).toBe(first.processedBlockCount);
+
+        skeleton.dispose();
+        univer.dispose();
+    });
+
+    it('drains pages sequentially when the final block creates a multi-page tail', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const documentModel = createDocumentModelWithStyle(`${'tail content '.repeat(2_000)}\r`, {});
+        documentModel.updateDocumentDataPageSize(160, 180);
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
+
+        const generation = skeleton.startIncrementalLayout({ reason: 'initial' });
+        const publications: number[] = [];
+        let progress = skeleton.stepIncrementalLayout(generation, 0);
+        for (let index = 0; index < 2_000 && !progress.complete; index++) {
+            if (progress.didPublish) {
+                publications.push(progress.publishedPageCount);
+            }
+            progress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+        if (progress.didPublish) {
+            publications.push(progress.publishedPageCount);
+        }
+
+        expect(progress.complete).toBe(true);
+        expect(publications.length).toBeGreaterThan(10);
+        expect(publications.every((count, index) => index === 0 || count - publications[index - 1] === 1)).toBe(true);
+        expect(publications.at(-1)).toBe(skeleton.getSkeletonData()?.pages.length);
+
+        skeleton.dispose();
+        univer.dispose();
+    });
+
+    it('publishes the edited page first and then advances the affected tail one page at a time', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = Array.from(
+            { length: 140 },
+            (_, index) => `Editing paragraph ${index} wraps onto compact physical pages.\r`
+        ).join('');
+        const documentModel = createDocumentModelWithStyle(content, {});
+        documentModel.updateDocumentDataPageSize(160, 180);
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
+        skeleton.calculate();
+        const previousPages = skeleton.getSkeletonData()!.pages;
+        expect(previousPages.length).toBeGreaterThan(7);
+        const editedPageIndex = 6;
+
+        const generation = skeleton.startIncrementalLayout({
+            reason: 'edit',
+            anchor: previousPages[editedPageIndex].st,
+        });
+        const publications: number[] = [];
+        const anchorPublications: boolean[] = [];
+        let progress = skeleton.stepIncrementalLayout(generation, 0);
+        for (let index = 0; index < 500 && !progress.complete; index++) {
+            if (progress.didPublish) {
+                publications.push(progress.publishedPageCount);
+                anchorPublications.push(progress.didPublishAnchor);
+            }
+            progress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+        if (progress.didPublish) {
+            publications.push(progress.publishedPageCount);
+            anchorPublications.push(progress.didPublishAnchor);
+        }
+
+        expect(progress.complete).toBe(true);
+        expect(publications[0]).toBe(editedPageIndex + 1);
+        expect(publications.every((count, index) => index === 0 || count - publications[index - 1] === 1)).toBe(true);
+        expect(anchorPublications[0]).toBe(true);
+        expect(anchorPublications.slice(1).every((didPublishAnchor) => !didPublishAnchor)).toBe(true);
+
+        skeleton.dispose();
+        univer.dispose();
+    });
+
+    it('reuses the unaffected tail when an insertion keeps the edited page boundary stable', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = Array.from(
+            { length: 140 },
+            (_, index) => `Stable paragraph ${index} leaves room for a local insertion.\r`
+        ).join('');
+        const oldModel = createDocumentModelWithStyle(content, {});
+        oldModel.updateDocumentDataPageSize(240, 260);
+        const viewModel = new DocumentViewModel(oldModel);
+        const skeleton = DocumentSkeleton.create(viewModel, localeService);
+        skeleton.calculate();
+        const previousPages = skeleton.getSkeletonData()!.pages;
+        expect(previousPages.length).toBeGreaterThan(7);
+        const editedPageIndex = 6;
+        const anchor = previousPages[editedPageIndex].st + 5;
+        const oldDataStream = oldModel.getBody()!.dataStream;
+        const nextContent = `${oldDataStream.slice(0, anchor)}x${oldDataStream.slice(anchor)}`;
+        const nextSnapshot = structuredClone(oldModel.getSnapshot());
+        nextSnapshot.body!.dataStream = nextContent;
+        for (const paragraph of nextSnapshot.body!.paragraphs ?? []) {
+            if (paragraph.startIndex >= anchor) {
+                paragraph.startIndex++;
+            }
+        }
+        for (const sectionBreak of nextSnapshot.body!.sectionBreaks ?? []) {
+            if (sectionBreak.startIndex >= anchor) {
+                sectionBreak.startIndex++;
+            }
+        }
+        const nextModel = new DocumentDataModel(nextSnapshot);
+        viewModel.reset(nextModel);
+        const expected = DocumentSkeleton.create(new DocumentViewModel(nextModel), localeService);
+        expected.calculate();
+        const expectedPageCount = expected.getSkeletonData()!.pages.length;
+
+        const generation = skeleton.startIncrementalLayout({
+            reason: 'edit',
+            anchor,
+            invalidation: {
+                oldStart: anchor,
+                oldEnd: anchor,
+                newEnd: anchor + 1,
+            },
+        });
+        const publications: ReturnType<DocumentSkeleton['stepIncrementalLayout']>[] = [];
+        let progress = skeleton.stepIncrementalLayout(generation, 0);
+        for (let index = 0; index < 500 && !progress.complete; index++) {
+            if (progress.didPublish) {
+                publications.push(progress);
+            }
+            progress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+        if (progress.didPublish) {
+            publications.push(progress);
+        }
+
+        expect(progress.complete).toBe(true);
+        expect(publications).toHaveLength(1);
+        expect(publications[0]).toMatchObject({
+            didPublishAnchor: true,
+            publishedPageCount: expectedPageCount,
+        });
+        expect(normalizeSkeleton(skeleton.getSkeletonData()?.pages)).toEqual(
+            normalizeSkeleton(expected.getSkeletonData()?.pages)
+        );
+
+        expected.dispose();
+        skeleton.dispose();
+        univer.dispose();
+    });
+
+    it('keeps cancelled typing generations anchored to the first dirty physical page', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = Array.from(
+            { length: 140 },
+            (_, index) => `Typing paragraph ${index} wraps onto compact physical pages.\r`
+        ).join('');
+        const initialModel = createDocumentModelWithStyle(content, {});
+        initialModel.updateDocumentDataPageSize(160, 180);
+        const viewModel = new DocumentViewModel(initialModel);
+        const skeleton = DocumentSkeleton.create(viewModel, localeService);
+        skeleton.calculate();
+
+        const initialPages = skeleton.getSkeletonData()!.pages;
+        expect(initialPages.length).toBeGreaterThan(7);
+        const editedPageIndex = 6;
+        const firstDirtyOffset = initialPages[editedPageIndex].ed - 8;
+        skeleton.startIncrementalLayout({
+            reason: 'edit',
+            anchor: firstDirtyOffset,
+            invalidation: {
+                oldStart: firstDirtyOffset,
+                oldEnd: firstDirtyOffset,
+                newEnd: firstDirtyOffset + 1,
+            },
+        });
+
+        // Continuous typing can advance the logical caret past the stale page end
+        // before the previous generation completes. The replacement page must still
+        // be the physical page containing the first uncommitted edit.
+        const latestOffset = initialPages[editedPageIndex].ed + 8;
+        const latestGeneration = skeleton.startIncrementalLayout({
+            reason: 'edit',
+            anchor: latestOffset,
+            invalidation: {
+                oldStart: latestOffset,
+                oldEnd: latestOffset,
+                newEnd: latestOffset + 1,
+            },
+        });
+        const activeLayout = (skeleton as unknown as {
+            _activeLayout: { priorityPageIndex: number };
+        })._activeLayout;
+        expect(activeLayout.priorityPageIndex).toBe(editedPageIndex);
+
+        let progress = skeleton.stepIncrementalLayout(latestGeneration, 0);
+        for (let step = 0; step < 500 && !progress.anchorReady; step++) {
+            progress = skeleton.stepIncrementalLayout(latestGeneration, 0);
+        }
+        expect(progress.anchorReady).toBe(true);
+        expect(progress.laidOutThrough).toBeGreaterThanOrEqual(latestOffset + 1);
+
+        skeleton.dispose();
+        univer.dispose();
+    });
+
+    it('reuses a safe single-column prefix for an anchored modern layout', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const paragraphs = Array.from(
+            { length: 120 },
+            (_, index) => `Modern paragraph ${index} keeps the continuous prefix stable.\r`
+        );
+        const content = paragraphs.join('');
+        const documentModel = createDocumentModelWithStyle(content, {});
+        documentModel.updateDocumentStyle({ documentFlavor: DocumentFlavor.MODERN });
+        const snapshot = structuredClone(documentModel.getSnapshot());
+        const skeleton = DocumentSkeleton.create(
+            new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))),
+            localeService
+        );
+        const expected = DocumentSkeleton.create(
+            new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))),
+            localeService
+        );
+        skeleton.calculate();
+        expected.calculate();
+
+        const anchor = paragraphs.slice(0, 100).join('').length + 5;
+        const generation = skeleton.startIncrementalLayout({ anchor });
+        const firstProgress = skeleton.stepIncrementalLayout(generation, 0);
+
+        expect(firstProgress.anchorReady).toBe(true);
+        expect(firstProgress.processedBlockCount).toBeGreaterThan(100);
+        let finalProgress = firstProgress;
+        for (let index = 0; index < 30 && !finalProgress.complete; index++) {
+            finalProgress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+        expect(finalProgress.complete).toBe(true);
+        const actualNormalized = normalizeSkeleton(skeleton.getSkeletonData());
+        const expectedNormalized = normalizeSkeleton(expected.getSkeletonData());
+        expect(actualNormalized).toEqual(expectedNormalized);
+
+        skeleton.dispose();
+        expected.dispose();
+        univer.dispose();
+    });
+
+    it('falls back to full incremental layout for a complex modern page', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const paragraphs = Array.from(
+            { length: 20 },
+            (_, index) => `Modern fallback paragraph ${index}.\r`
+        );
+        const documentModel = createDocumentModelWithStyle(paragraphs.join(''), {});
+        documentModel.updateDocumentStyle({ documentFlavor: DocumentFlavor.MODERN });
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
+        skeleton.calculate();
+        skeleton.getSkeletonData()?.pages[0].skeDrawings.set('complex-drawing', {} as any);
+
+        const anchor = paragraphs.slice(0, 15).join('').length + 2;
+        const generation = skeleton.startIncrementalLayout({ anchor });
+        const firstProgress = skeleton.stepIncrementalLayout(generation, 0);
+
+        expect(firstProgress.anchorReady).toBe(false);
+        expect(firstProgress.processedBlockCount).toBe(1);
+
+        skeleton.dispose();
+        univer.dispose();
+    });
+
+    it('reuses the stable page prefix when an edit anchors a later traditional page', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = Array.from(
+            { length: 120 },
+            (_, index) => `Paragraph ${index} has enough text to wrap across several lines on a compact page.\r`
+        ).join('');
+        const documentModel = createDocumentModelWithStyle(content, {});
+        documentModel.updateDocumentDataPageSize(160, 180);
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
+
+        skeleton.calculate();
+        const initialSkeleton = normalizeSkeleton(skeleton.getSkeletonData());
+        const initialPages = skeleton.getSkeletonData()?.pages ?? [];
+        expect(initialPages.length).toBeGreaterThan(8);
+
+        const anchorPageIndex = 6;
+        const anchor = initialPages[anchorPageIndex].st;
+        const generation = skeleton.startIncrementalLayout({ anchor });
+        const firstProgress = skeleton.stepIncrementalLayout(generation, 0);
+
+        expect(firstProgress.anchorReady).toBe(false);
+        let foregroundProgress = firstProgress;
+        for (let index = 0; index < 200 && !foregroundProgress.anchorReady; index++) {
+            foregroundProgress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+        expect(foregroundProgress.anchorReady).toBe(true);
+        expect(foregroundProgress.pageCount).toBeGreaterThanOrEqual(anchorPageIndex + 1);
+        expect(foregroundProgress.estimatedPageCount).toBe(initialPages.length);
+        expect(foregroundProgress.processedBlockCount).toBeGreaterThan(1);
+        expect(skeleton.getSkeletonData()?.pages.every((page) => page.ed >= page.st)).toBe(true);
+        expect(skeleton.getSkeletonData()?.pages).toHaveLength(initialPages.length);
+        expect(skeleton.findNodePositionByCharIndex(anchor, false)?.page).toBe(anchorPageIndex);
+        expect(skeleton.getSkeletonData()?.pages[anchorPageIndex]).toMatchObject({
+            st: initialPages[anchorPageIndex].st,
+            ed: initialPages[anchorPageIndex].ed,
+            height: initialPages[anchorPageIndex].height,
+        });
+        expect(skeleton.getSkeletonData()?.pages[anchorPageIndex + 1]).toMatchObject({
+            isLayoutPlaceholder: true,
+            sections: [],
+            st: -1,
+            ed: -1,
+            pageWidth: initialPages[anchorPageIndex + 1].pageWidth,
+            pageHeight: initialPages[anchorPageIndex + 1].pageHeight,
+        });
+
+        let finalProgress = foregroundProgress;
+        for (let index = 0; index < 200 && !finalProgress.complete; index++) {
+            finalProgress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+
+        expect(finalProgress).toMatchObject({ complete: true, cancelled: false });
+        expect(normalizeSkeleton(skeleton.getSkeletonData())).toEqual(initialSkeleton);
+
+        skeleton.dispose();
+        univer.dispose();
+    });
+
+    it('falls back to a cooperative full rebuild when aggregate page ranges overlap the anchor', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = Array.from(
+            { length: 120 },
+            (_, index) => `Paragraph ${index} has enough text to wrap across several lines on a compact page.\r`
+        ).join('');
+        const documentModel = createDocumentModelWithStyle(content, {});
+        documentModel.updateDocumentDataPageSize(160, 180);
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
+
+        skeleton.calculate();
+        const initialPages = skeleton.getSkeletonData()?.pages ?? [];
+        const anchorPageIndex = 6;
+        const anchorPage = initialPages[anchorPageIndex];
+        const anchor = anchorPage.sections[0].columns[0].lines[0].st;
+        const previousFirstPage = initialPages[0];
+        initialPages[0].ed = anchorPage.ed;
+        anchorPage.st = initialPages[0].st;
+
+        const generation = skeleton.startIncrementalLayout({ anchor });
+        let progress = skeleton.stepIncrementalLayout(generation, 0);
+        for (let index = 0; index < 200 && !progress.anchorReady; index++) {
+            progress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+        const rebuiltPages = skeleton.getSkeletonData()?.pages ?? [];
+
+        expect(progress.anchorReady).toBe(true);
+        expect(rebuiltPages[0]).not.toBe(previousFirstPage);
+
+        skeleton.dispose();
+        univer.dispose();
+    });
+
+    it('cancels an obsolete incremental generation before it can commit', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const documentModel = createDocumentModelWithStyle('First paragraph.\rSecond paragraph.\rThird paragraph.\r', {});
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
+        const cancelledProgress: number[] = [];
+        const subscription = skeleton.layoutProgress$.subscribe((progress) => {
+            if (progress.cancelled) {
+                cancelledProgress.push(progress.generation);
+            }
+        });
+
+        const obsoleteGeneration = skeleton.startIncrementalLayout({ anchor: 40 });
+        skeleton.stepIncrementalLayout(obsoleteGeneration, 0);
+        const currentGeneration = skeleton.startIncrementalLayout({ anchor: 2 });
+
+        expect(skeleton.stepIncrementalLayout(obsoleteGeneration, 0).cancelled).toBe(true);
+        expect(cancelledProgress).toContain(obsoleteGeneration);
+        expect(skeleton.stepIncrementalLayout(currentGeneration, 0).cancelled).toBe(false);
+
+        subscription.unsubscribe();
         skeleton.dispose();
         univer.dispose();
     });
@@ -1595,6 +2230,10 @@ describe('doc skeleton', () => {
 
         expect(() => skeleton.calculate()).not.toThrow();
         expect(skeleton.getSkeletonData()?.pages.length).toBeGreaterThan(0);
+        expect(skeleton.getSkeletonData()?.skeHeaders.size).toBeGreaterThan(0);
+        expect(skeleton.getSkeletonData()?.skeFooters.size).toBeGreaterThan(0);
+
+        expectIncrementalSkeletonToEqualSynchronous(documentModel.getSnapshot(), localeService);
 
         skeleton.dispose();
         univer.dispose();

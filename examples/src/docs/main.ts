@@ -5,6 +5,7 @@ import { UniverDocsPlugin } from '@univerjs/docs';
 import { UniverDocsDrawingUIPlugin } from '@univerjs/docs-drawing-ui';
 import { UniverDocsFindReplacePlugin } from '@univerjs/docs-find-replace';
 import { UniverDocsHyperLinkUIPlugin } from '@univerjs/docs-hyper-link-ui';
+import { UniverDocsLayoutWorkerPlugin } from '@univerjs/docs-layout-worker';
 import { UniverDocsMentionUIPlugin } from '@univerjs/docs-mention-ui';
 import { UniverDocsQuickInsertUIPlugin } from '@univerjs/docs-quick-insert-ui';
 import { UniverDocsThreadCommentUIPlugin } from '@univerjs/docs-thread-comment-ui';
@@ -42,6 +43,9 @@ univer.registerPlugin(UniverUIPlugin, {
 });
 
 univer.registerPlugin(UniverDocsPlugin);
+univer.registerPlugin(UniverDocsLayoutWorkerPlugin, {
+    workerFactory: () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }),
+});
 univer.registerPlugin(UniverDocsUIPlugin, {
     container: 'univerdoc',
 });

@@ -14,12 +14,15 @@
  * limitations under the License.
  */
 
+// @vitest-environment jsdom
+
 import type { ICommandInfo } from '@univerjs/core';
-import { DOCS_NORMAL_EDITOR_UNIT_ID_KEY, DocumentFlavor } from '@univerjs/core';
+import { DOCS_NORMAL_EDITOR_UNIT_ID_KEY, DocumentFlavor, JSONX, PositionedObjectLayoutType } from '@univerjs/core';
 import { RichTextEditingMutation } from '@univerjs/docs';
 import { Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCS_VIEW_KEY } from '../../basics/docs-view-key';
+import { DocBackScrollRenderController } from '../render-controllers/back-scroll.render-controller';
 import { DocRenderController } from '../render-controllers/doc.render-controller';
 
 const mockScrollBarProps = vi.hoisted(() => [] as unknown[]);
@@ -103,6 +106,22 @@ function createControllerFixture(options?: {
     };
     pendingEditorBackgroundColor?: string | null;
     pages?: Array<Record<string, unknown>>;
+    layoutProgress?: Array<{
+        complete: boolean;
+        anchorReady: boolean;
+        didPublishAnchor?: boolean;
+        elapsedTime: number;
+        estimatedHeight?: number;
+        estimatedPageCount?: number;
+        processedBlockCount?: number;
+        totalBlockCount?: number;
+    }>;
+    anchorPageType?: number;
+    anchorPage?: number;
+    drawings?: Record<string, {
+        layoutType: PositionedObjectLayoutType;
+    }>;
+    hasCompleteLayout?: boolean;
     unitId?: string;
 }) {
     mockScrollBarProps.length = 0;
@@ -112,8 +131,49 @@ function createControllerFixture(options?: {
     const canvasColorService = {
         getRenderColor: vi.fn((color: string) => color),
     };
+    const layoutProgress = [...(options?.layoutProgress ?? [{
+        complete: true,
+        anchorReady: true,
+        elapsedTime: 1,
+    }])];
+    let didPublishAnchor = false;
     const skeleton = {
         calculate: vi.fn(),
+        startIncrementalLayout: vi.fn(() => 1),
+        stepIncrementalLayout: vi.fn(() => {
+            const progress = layoutProgress.shift() ?? {
+                complete: true,
+                anchorReady: true,
+                elapsedTime: 1,
+            };
+            const publishesAnchor = progress.didPublishAnchor ??
+                (!didPublishAnchor && !progress.complete && progress.anchorReady);
+            didPublishAnchor ||= publishesAnchor;
+            return {
+                generation: 1,
+                publicationRevision: progress.complete ? 2 : 1,
+                didPublish: progress.anchorReady,
+                didPublishAnchor: publishesAnchor,
+                publishedPageCount: 1,
+                reason: 'edit',
+                mode: 'paginated',
+                cancelled: false,
+                laidOutThrough: 1,
+                pageCount: 1,
+                processedBlockCount: 1,
+                totalBlockCount: 1,
+                estimatedPageCount: 1,
+                estimatedHeight: 900,
+                maxBlockDuration: 1,
+                ...progress,
+            };
+        }),
+        cancelIncrementalLayout: vi.fn(),
+        hasCompleteLayout: vi.fn(() => options?.hasCompleteLayout ?? true),
+        findNodePositionByCharIndex: vi.fn(() => ({
+            page: options?.anchorPage ?? 0,
+            pageType: options?.anchorPageType ?? 0,
+        })),
         getSkeletonData: vi.fn(() => ({
             pages: options?.pages ?? [{
                 pageWidth: 640,
@@ -128,11 +188,25 @@ function createControllerFixture(options?: {
             })),
         })),
     };
+    const unitId = options?.unitId ?? 'doc-unit';
     const skeletonManager = {
         currentSkeletonBefore$: new Subject(),
         getSkeleton: vi.fn(() => skeleton),
+        supportsIncrementalLayout: vi.fn(() =>
+            unitId !== DOCS_NORMAL_EDITOR_UNIT_ID_KEY &&
+            (options?.documentFlavor ?? DocumentFlavor.TRADITIONAL) !== DocumentFlavor.UNSPECIFIED),
+        recalculate: vi.fn(() => {
+            skeleton.calculate();
+            return skeleton;
+        }),
     };
-    const unitId = options?.unitId ?? 'doc-unit';
+    const viewport = {
+        scrollX: 24,
+        scrollY: 6_400,
+        viewportScrollX: 48,
+        viewportScrollY: 12_800,
+        scrollByViewportDeltaVal: vi.fn(),
+    };
     const context = {
         unitId,
         unit: {
@@ -141,15 +215,19 @@ function createControllerFixture(options?: {
                 documentStyle: {
                     documentFlavor: options?.documentFlavor ?? DocumentFlavor.TRADITIONAL,
                 },
+                drawings: options?.drawings,
             })),
         },
         scene: {
+            width: 1_500,
+            height: 1_000,
             attachControl: vi.fn(),
             onMouseWheel$: { subscribeEvent: vi.fn() },
             addLayer: vi.fn(),
             addObjects: vi.fn(),
             enableLayerCache: vi.fn(),
             transformByState: vi.fn(),
+            getViewport: vi.fn(() => viewport),
         },
         engine: {
             canvasColorService,
@@ -159,7 +237,7 @@ function createControllerFixture(options?: {
                 getCanvasEle: vi.fn(() => canvasElement),
             })),
         },
-        mainComponent: undefined as { width: number } | undefined,
+        mainComponent: undefined as { width: number; height: number } | undefined,
         components: new Map(),
         activated$: new Subject<boolean>(),
     };
@@ -183,6 +261,16 @@ function createControllerFixture(options?: {
     const selectionManager = {
         refreshSelection: vi.fn(),
     };
+    const backScrollController = {
+        scrollToRange: vi.fn(),
+    };
+    const renderManagerService = {
+        getRenderUnitById: vi.fn(() => ({
+            with: vi.fn((token) => token === DocBackScrollRenderController
+                ? backScrollController
+                : skeletonManager),
+        })),
+    };
 
     const Controller = DocRenderController as unknown as new (...args: unknown[]) => DocRenderController;
     const controller = new Controller(
@@ -195,11 +283,7 @@ function createControllerFixture(options?: {
             getEditor: vi.fn(() => null),
             getEditorRenderConfig: vi.fn(() => editorRenderConfig),
         },
-        {
-            getRenderUnitById: vi.fn(() => ({
-                with: vi.fn(() => skeletonManager),
-            })),
-        },
+        renderManagerService,
         {
             getCurrentUnitOfType: vi.fn(() => ({
                 getUnitId: vi.fn(() => unitId),
@@ -214,7 +298,9 @@ function createControllerFixture(options?: {
                 align: options?.fitToWidth?.align ?? 'center',
             })),
         },
-        { darkMode$ }
+        { darkMode$ },
+        { getExecutor: vi.fn(() => null) },
+        { error: vi.fn() }
     );
 
     return {
@@ -224,6 +310,8 @@ function createControllerFixture(options?: {
         canvasElement,
         canvasColorService,
         skeletonManager,
+        viewport,
+        backScrollController,
         pageLayoutService,
         selectionManager,
     };
@@ -252,7 +340,7 @@ describe('doc render controller', () => {
         });
     });
 
-    it('refreshes page layout and selection after rich text mutations resize the document', () => {
+    it('refreshes page layout and selection after rich text mutations resize the document', async () => {
         const { commandCallbacks, pageLayoutService, selectionManager } = createControllerFixture();
 
         commandCallbacks[0]({
@@ -262,9 +350,346 @@ describe('doc render controller', () => {
                 actions: [],
             },
         } as unknown as ICommandInfo);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
         expect(pageLayoutService.calculatePagePosition).toHaveBeenCalledTimes(1);
         expect(selectionManager.refreshSelection).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not start document layout when an overlay-only drawing moves', () => {
+        const { commandCallbacks, skeletonManager } = createControllerFixture({
+            drawings: {
+                'drawing-1': {
+                    layoutType: PositionedObjectLayoutType.WRAP_NONE,
+                },
+            },
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                actions: JSONX.getInstance().replaceOp(
+                    ['drawings', 'drawing-1', 'docTransform', 'positionH'],
+                    { posOffset: 10 },
+                    { posOffset: 20 }
+                ),
+            },
+        } as unknown as ICommandInfo);
+
+        expect(skeletonManager.getSkeleton().startIncrementalLayout).not.toHaveBeenCalled();
+        expect(skeletonManager.recalculate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        PositionedObjectLayoutType.INLINE,
+        PositionedObjectLayoutType.WRAP_SQUARE,
+        PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM,
+    ])('reflows when a layout-participating drawing moves (layout type %s)', (layoutType) => {
+        const { commandCallbacks, skeletonManager } = createControllerFixture({
+            drawings: {
+                'drawing-1': { layoutType },
+            },
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                actions: JSONX.getInstance().replaceOp(
+                    ['drawings', 'drawing-1', 'docTransform', 'positionV'],
+                    { posOffset: 10 },
+                    { posOffset: 20 }
+                ),
+            },
+        } as unknown as ICommandInfo);
+
+        expect(skeletonManager.getSkeleton().startIncrementalLayout).toHaveBeenCalledTimes(1);
+    });
+
+    it('reflows when a drawing switches between wrapping and overlay layout', () => {
+        const { commandCallbacks, skeletonManager } = createControllerFixture({
+            drawings: {
+                'drawing-1': {
+                    layoutType: PositionedObjectLayoutType.WRAP_NONE,
+                },
+            },
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                actions: JSONX.getInstance().replaceOp(
+                    ['drawings', 'drawing-1', 'layoutType'],
+                    PositionedObjectLayoutType.WRAP_SQUARE,
+                    PositionedObjectLayoutType.WRAP_NONE
+                ),
+            },
+        } as unknown as ICommandInfo);
+
+        expect(skeletonManager.getSkeleton().startIncrementalLayout).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not recompute global page positions for an incomplete edit publication', () => {
+        const { commandCallbacks, pageLayoutService, selectionManager } = createControllerFixture({
+            layoutProgress: [{
+                complete: false,
+                anchorReady: false,
+                elapsedTime: 1,
+            }],
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                actions: [],
+            },
+        } as unknown as ICommandInfo);
+
+        expect(pageLayoutService.calculatePagePosition).not.toHaveBeenCalled();
+        expect(selectionManager.refreshSelection).not.toHaveBeenCalled();
+    });
+
+    it('refreshes selection without repositioning the document from a stable incomplete anchor page', async () => {
+        const { commandCallbacks, pageLayoutService, selectionManager } = createControllerFixture({
+            layoutProgress: [{
+                complete: false,
+                anchorReady: true,
+                elapsedTime: 1,
+            }],
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                actions: [],
+            },
+        } as unknown as ICommandInfo);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+        expect(pageLayoutService.calculatePagePosition).not.toHaveBeenCalled();
+        expect(selectionManager.refreshSelection).toHaveBeenCalledTimes(1);
+    });
+
+    it('derives the incremental anchor from a body TextX edit when text ranges are absent', async () => {
+        const { backScrollController, commandCallbacks, selectionManager, skeletonManager, viewport } = createControllerFixture();
+        document.dispatchEvent(new KeyboardEvent('keydown'));
+        viewport.scrollX = 0;
+        viewport.scrollY = 900;
+        viewport.viewportScrollX = 0;
+        viewport.viewportScrollY = 1_800;
+        document.dispatchEvent(new Event('beforeinput'));
+        selectionManager.refreshSelection.mockImplementation(() => {
+            viewport.scrollX = 0;
+            viewport.scrollY = 1_200;
+            viewport.viewportScrollX = 0;
+            viewport.viewportScrollY = 2_400;
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                textRanges: null,
+                actions: ['body', {
+                    et: 'text-x',
+                    e: [
+                        { t: 'r', len: 1_792 },
+                        { t: 'i', len: 1, body: { dataStream: 'Z' } },
+                    ],
+                }],
+            },
+        } as unknown as ICommandInfo);
+
+        expect(skeletonManager.getSkeleton().startIncrementalLayout).toHaveBeenCalledWith({
+            reason: 'edit',
+            anchor: 1_792,
+            invalidation: {
+                oldStart: 1_792,
+                oldEnd: 1_792,
+                newEnd: 1_793,
+            },
+        });
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        expect(viewport.scrollByViewportDeltaVal).not.toHaveBeenCalled();
+        // The foreground skeleton is sufficient to paint the edited glyph, but its
+        // page coordinates are not stable until the background pass reaches a page
+        // boundary. Never back-scroll with those transient coordinates.
+        expect(backScrollController.scrollToRange).not.toHaveBeenCalled();
+    });
+
+    it('keeps UNSPECIFIED editor mutations on the synchronous layout path', () => {
+        const { commandCallbacks, skeletonManager } = createControllerFixture({
+            documentFlavor: DocumentFlavor.UNSPECIFIED,
+            unitId: DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
+                actions: [],
+            },
+        } as unknown as ICommandInfo);
+
+        expect(skeletonManager.recalculate).toHaveBeenCalledTimes(1);
+        expect(skeletonManager.getSkeleton().startIncrementalLayout).not.toHaveBeenCalled();
+    });
+
+    it('does not back-scroll a nested table anchor from a partial layout', async () => {
+        const { backScrollController, commandCallbacks } = createControllerFixture({
+            anchorPage: -1,
+            anchorPageType: 3,
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                textRanges: null,
+                actions: ['body', {
+                    et: 'text-x',
+                    e: [
+                        { t: 'r', len: 1_688 },
+                        { t: 'i', len: 1, body: { dataStream: 'T' } },
+                    ],
+                }],
+            },
+        } as unknown as ICommandInfo);
+
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        expect(backScrollController.scrollToRange).not.toHaveBeenCalled();
+    });
+
+    it('keeps non-editor UNSPECIFIED mutations on the synchronous layout path', () => {
+        const { commandCallbacks, skeletonManager } = createControllerFixture({
+            documentFlavor: DocumentFlavor.UNSPECIFIED,
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                actions: [],
+            },
+        } as unknown as ICommandInfo);
+
+        expect(skeletonManager.recalculate).toHaveBeenCalledTimes(1);
+        expect(skeletonManager.getSkeleton().startIncrementalLayout).not.toHaveBeenCalled();
+    });
+
+    it('reserves estimated traditional tail height while background layout is incomplete', async () => {
+        const { commandCallbacks, context } = createControllerFixture({
+            layoutProgress: [{
+                complete: false,
+                anchorReady: true,
+                elapsedTime: 8,
+                estimatedPageCount: 20,
+                estimatedHeight: 18_000,
+                processedBlockCount: 10,
+                totalBlockCount: 200,
+            }],
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                actions: [],
+            },
+        } as unknown as ICommandInfo);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+        expect(context.mainComponent?.height).toBe(18_420);
+        expect(context.scene.transformByState).toHaveBeenCalledWith(expect.objectContaining({ height: 18_420 }));
+    });
+
+    it('uses the first published page width instead of the default scene width on first open', async () => {
+        const { context, controller, skeletonManager } = createControllerFixture({
+            hasCompleteLayout: false,
+            layoutProgress: [{
+                complete: false,
+                anchorReady: true,
+                elapsedTime: 8,
+                estimatedPageCount: 20,
+                estimatedHeight: 18_000,
+            }],
+        });
+        const scheduleLayout = controller as unknown as {
+            _scheduleLayout: (
+                unitId: string,
+                skeleton: ReturnType<typeof skeletonManager.getSkeleton>,
+                options: { reason: 'initial' }
+            ) => void;
+        };
+
+        scheduleLayout._scheduleLayout('doc-unit', skeletonManager.getSkeleton(), { reason: 'initial' });
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+        expect(context.mainComponent?.width).toBe(640);
+        expect(context.mainComponent?.height).toBe(18_420);
+        expect(context.scene.transformByState).toHaveBeenCalledWith({ width: 640, height: 18_420 });
+    });
+
+    it('preserves only the vertical flow extent from the last complete layout', async () => {
+        const { commandCallbacks, context } = createControllerFixture({
+            layoutProgress: [{
+                complete: false,
+                anchorReady: true,
+                elapsedTime: 8,
+                estimatedPageCount: 20,
+                estimatedHeight: 18_000,
+            }],
+        });
+        if (context.mainComponent != null) {
+            context.mainComponent.width = 1_500;
+            context.mainComponent.height = 20_000;
+        }
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                actions: [],
+            },
+        } as unknown as ICommandInfo);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+        expect(context.mainComponent?.width).toBe(640);
+        expect(context.mainComponent?.height).toBe(20_000);
+    });
+
+    it('refreshes selection for the foreground anchor and final layout only', () => {
+        vi.useFakeTimers();
+        vi.stubGlobal('requestIdleCallback', (callback: IdleRequestCallback) => setTimeout(() => callback({
+            didTimeout: false,
+            timeRemaining: () => 12,
+        }), 0));
+        vi.stubGlobal('cancelIdleCallback', (id: number) => clearTimeout(id));
+        const { commandCallbacks, pageLayoutService, selectionManager } = createControllerFixture({
+            layoutProgress: [
+                { complete: false, anchorReady: true, elapsedTime: 8 },
+                { complete: false, anchorReady: true, elapsedTime: 16 },
+                { complete: true, anchorReady: true, elapsedTime: 24 },
+            ],
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                actions: [],
+            },
+        } as unknown as ICommandInfo);
+        vi.runAllTimers();
+
+        expect(pageLayoutService.calculatePagePosition).toHaveBeenCalledTimes(1);
+        expect(selectionManager.refreshSelection).toHaveBeenCalledTimes(2);
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
     });
 
     it('keeps modern doc width anchored to page width when a table grows wider than the text column', () => {

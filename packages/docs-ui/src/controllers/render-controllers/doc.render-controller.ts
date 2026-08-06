@@ -14,21 +14,208 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, EventState, ICommandInfo, Nullable } from '@univerjs/core';
+import type { DocumentDataModel, EventState, ICommandInfo, IDocDrawingBase, JSONXActions, Nullable } from '@univerjs/core';
 import type { IRichTextEditingMutationParams } from '@univerjs/docs';
-import type { DocumentSkeleton, IDocumentSkeletonPage, IRenderContext, IRenderModule, IWheelEvent } from '@univerjs/engine-render';
-import { DocumentFlavor, ICommandService, Inject, isInternalEditorID, IUniverInstanceService, RxDisposable, ThemeService, UniverInstanceType } from '@univerjs/core';
+import type { DocumentSkeleton, IDocumentLayoutInvalidation, IDocumentLayoutProgress, IDocumentSkeletonPage, IRenderContext, IRenderModule, IWheelEvent } from '@univerjs/engine-render';
+import { DocumentFlavor, ICommandService, ILogService, Inject, isInternalEditorID, IUniverInstanceService, JSON1, PositionedObjectLayoutType, RxDisposable, TextX, TextXActionType, ThemeService, UniverInstanceType } from '@univerjs/core';
 import { DocSelectionManagerService, DocSkeletonManagerService, RichTextEditingMutation } from '@univerjs/docs';
+import { DocLayoutExecutorService } from '@univerjs/docs/layout-executor';
 import { DocBackground, Documents, IRenderManagerService, Layer, PageLayoutType, ScrollBar, Viewport } from '@univerjs/engine-render';
-import { takeUntil } from 'rxjs';
+import { fromEvent, merge, takeUntil } from 'rxjs';
 import { DOCS_COMPONENT_BACKGROUND_LAYER_INDEX, DOCS_COMPONENT_DEFAULT_Z_INDEX, DOCS_COMPONENT_HEADER_LAYER_INDEX, DOCS_COMPONENT_MAIN_LAYER_INDEX, DOCS_VIEW_KEY, VIEWPORT_KEY } from '../../basics/docs-view-key';
+import { DocLayoutCoordinatorService } from '../../services/doc-layout-coordinator.service';
 import { DocPageLayoutService } from '../../services/doc-page-layout.service';
 import { resolveDocRenderBackground } from '../../services/doc-render-background';
 import { DocViewScaleService } from '../../services/doc-view-scale';
 import { IEditorService } from '../../services/editor/editor-manager.service';
 import { DocSelectionRenderService } from '../../services/selection/doc-selection-render.service';
 
+function getBodyMutationInvalidation(
+    actions: JSONXActions,
+    segmentId?: string
+): IDocumentLayoutInvalidation | undefined {
+    if (segmentId || actions == null || actions.length !== 2 || actions[0] !== 'body') {
+        return undefined;
+    }
+
+    const editComponent = actions[1];
+    if (
+        typeof editComponent !== 'object' ||
+        editComponent == null ||
+        !('et' in editComponent) ||
+        editComponent.et !== TextX.name ||
+        !('e' in editComponent) ||
+        !Array.isArray(editComponent.e)
+    ) {
+        return undefined;
+    }
+
+    let oldOffset = 0;
+    let newOffset = 0;
+    let invalidation: IDocumentLayoutInvalidation | undefined;
+    let sawTrailingRetain = false;
+    for (const action of editComponent.e) {
+        if (typeof action !== 'object' || action == null || !('t' in action) || !('len' in action)) {
+            return undefined;
+        }
+
+        const length = action.len;
+        if (typeof length !== 'number' || !Number.isFinite(length) || length < 0) {
+            return undefined;
+        }
+
+        const isPlainRetain = action.t === TextXActionType.RETAIN &&
+            !('body' in action) &&
+            !('oldBody' in action) &&
+            !('coverType' in action);
+        if (isPlainRetain) {
+            oldOffset += length;
+            newOffset += length;
+            sawTrailingRetain ||= invalidation != null;
+            continue;
+        }
+        if (sawTrailingRetain) {
+            // Multiple disjoint edits need more than one offset transform. Fall
+            // back to ordinary suffix pagination instead of reusing a wrong tail.
+            return undefined;
+        }
+
+        invalidation ??= {
+            oldStart: oldOffset,
+            oldEnd: oldOffset,
+            newEnd: newOffset,
+        };
+        switch (action.t) {
+            case TextXActionType.RETAIN:
+                oldOffset += length;
+                newOffset += length;
+                break;
+            case TextXActionType.INSERT:
+                newOffset += length;
+                break;
+            case TextXActionType.DELETE:
+                oldOffset += length;
+                break;
+            default:
+                return undefined;
+        }
+        invalidation.oldEnd = oldOffset;
+        invalidation.newEnd = newOffset;
+    }
+
+    return invalidation;
+}
+
+interface IDrawingLayoutTransition {
+    before?: PositionedObjectLayoutType;
+    after?: PositionedObjectLayoutType;
+}
+
+function isPositionedObjectLayoutType(value: unknown): value is PositionedObjectLayoutType {
+    switch (value) {
+        case PositionedObjectLayoutType.INLINE:
+        case PositionedObjectLayoutType.WRAP_NONE:
+        case PositionedObjectLayoutType.WRAP_POLYGON:
+        case PositionedObjectLayoutType.WRAP_SQUARE:
+        case PositionedObjectLayoutType.WRAP_THROUGH:
+        case PositionedObjectLayoutType.WRAP_TIGHT:
+        case PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM:
+            return true;
+        default:
+            return false;
+    }
+}
+
+function getDrawingLayoutType(value: unknown): PositionedObjectLayoutType | undefined {
+    if (typeof value !== 'object' || value == null || !('layoutType' in value)) {
+        return undefined;
+    }
+
+    const layoutType = value.layoutType;
+    return isPositionedObjectLayoutType(layoutType) ? layoutType : undefined;
+}
+
+function isRichTextEditingMutationParams(value: unknown): value is IRichTextEditingMutationParams {
+    return typeof value === 'object' && value != null &&
+        'unitId' in value && typeof value.unitId === 'string' &&
+        'actions' in value && (value.actions == null || Array.isArray(value.actions));
+}
+
+/**
+ * Returns false only when a mutation is proven to touch overlay-only drawings.
+ *
+ * WRAP_NONE drawings are positioned independently from text, so moving, resizing,
+ * rotating, or switching them between front/behind text must refresh drawing
+ * geometry without starting a document layout generation. Every uncertain case
+ * remains conservative and reflows.
+ */
+export function doesDocMutationRequireLayout(
+    actions: JSONXActions,
+    drawings: Record<string, IDocDrawingBase> | undefined
+): boolean {
+    if (actions == null || !Array.isArray(actions) || actions.length === 0) {
+        return true;
+    }
+
+    const transitions = new Map<string, IDrawingLayoutTransition>();
+    let sawComponent = false;
+    let drawingOnly = true;
+
+    try {
+        const cursor = JSON1.type.readCursor(actions);
+        cursor.traverse(null, (component) => {
+            sawComponent = true;
+            const path = cursor.getPath();
+            const drawingId = path[1];
+            if (path[0] !== 'drawings' || typeof drawingId !== 'string') {
+                drawingOnly = false;
+                return;
+            }
+
+            const transition = transitions.get(drawingId) ?? {};
+            if (path.length === 2) {
+                transition.before = getDrawingLayoutType(component.r);
+                transition.after = getDrawingLayoutType(component.i);
+            } else if (path.length === 3 && path[2] === 'layoutType') {
+                transition.before = isPositionedObjectLayoutType(component.r)
+                    ? component.r
+                    : transition.before;
+                transition.after = isPositionedObjectLayoutType(component.i)
+                    ? component.i
+                    : transition.after;
+            }
+            transitions.set(drawingId, transition);
+        });
+    } catch {
+        return true;
+    }
+
+    if (!sawComponent || !drawingOnly || transitions.size === 0) {
+        return true;
+    }
+
+    for (const [drawingId, transition] of transitions) {
+        const currentLayoutType = drawings?.[drawingId]?.layoutType;
+        const before = transition.before ?? currentLayoutType;
+        const after = transition.after ?? currentLayoutType;
+        if (
+            before == null ||
+            after == null ||
+            before !== PositionedObjectLayoutType.WRAP_NONE ||
+            after !== PositionedObjectLayoutType.WRAP_NONE
+        ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 export class DocRenderController extends RxDisposable implements IRenderModule {
+    private readonly _layoutCoordinator = new DocLayoutCoordinatorService();
+    private _reservedLayoutWidth = 0;
+    private _reservedLayoutHeight = 0;
+
     constructor(
         private readonly _context: IRenderContext<DocumentDataModel>,
         @ICommandService private readonly _commandService: ICommandService,
@@ -40,9 +227,13 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         @Inject(DocPageLayoutService) private readonly _docPageLayoutService: DocPageLayoutService,
         @Inject(DocSelectionManagerService) private readonly _textSelectionManagerService: DocSelectionManagerService,
         @Inject(DocViewScaleService) private readonly _docViewScaleService: DocViewScaleService,
-        @Inject(ThemeService) private readonly _themeService: ThemeService
+        @Inject(ThemeService) private readonly _themeService: ThemeService,
+        @Inject(DocLayoutExecutorService) private readonly _docLayoutExecutorService: DocLayoutExecutorService,
+        @ILogService private readonly _logService: ILogService
     ) {
         super();
+
+        this.disposeWithMe(this._layoutCoordinator);
 
         this._addNewRender();
         this._initRenderRefresh();
@@ -50,9 +241,13 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         this._initThemeListener();
     }
 
-    reRender(unitId: string) {
+    reRender(unitId: string, anchor?: number, invalidation?: IDocumentLayoutInvalidation) {
         const docSkeletonManagerService = this._renderManagerService.getRenderUnitById(unitId)?.with(DocSkeletonManagerService);
-        const skeleton = docSkeletonManagerService?.getSkeleton();
+        if (!docSkeletonManagerService) {
+            return;
+        }
+
+        const skeleton = docSkeletonManagerService.getSkeleton();
         if (!skeleton) {
             return;
         }
@@ -63,18 +258,99 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             return;
         }
 
-        skeleton.calculate();
-
-        // REFACTOR: @Jocs, should not use scroll bar to indicate a Zen Editor. refactor after support modern doc.
-        const editorRenderConfig = this._editorService.getEditorRenderConfig(unitId);
-        if (editorRenderConfig && !editorRenderConfig.scrollBar) {
-            this._context.mainComponent?.makeDirty();
-
+        if (!docSkeletonManagerService.supportsIncrementalLayout()) {
+            docSkeletonManagerService.recalculate();
             return;
         }
 
-        this._recalculateSizeBySkeleton(skeleton);
-        this._refreshPagePositionAndSelection();
+        this._scheduleLayout(unitId, skeleton, { reason: 'edit', anchor, invalidation });
+    }
+
+    private _scheduleLayout(
+        unitId: string,
+        skeleton: DocumentSkeleton,
+        options: {
+            reason: 'initial' | 'edit';
+            anchor?: number;
+            invalidation?: IDocumentLayoutInvalidation;
+        }
+    ) {
+        const isInitialLayout = options.reason === 'initial';
+        const docsComponent = this._context.mainComponent;
+        if (!(docsComponent instanceof Documents)) {
+            return;
+        }
+        if (skeleton.hasCompleteLayout()) {
+            // Editing keeps the previous complete document extent along the flow
+            // axis. The scene is a viewport and may still have its 1500px default,
+            // so it must never seed document geometry.
+            this._reservedLayoutWidth = Math.max(this._reservedLayoutWidth, docsComponent.width || 0);
+            this._reservedLayoutHeight = Math.max(this._reservedLayoutHeight, docsComponent.height || 0);
+        } else {
+            // First-open layout has no stable extent to preserve. Let the first
+            // published page establish its real cross-axis size immediately.
+            this._reservedLayoutWidth = 0;
+            this._reservedLayoutHeight = 0;
+        }
+
+        const callbacks = {
+            onProgress: (
+                progress: IDocumentLayoutProgress,
+                publication?: Parameters<DocumentSkeleton['applyLayoutPublication']>[0] | null
+            ) => {
+                if (!progress.didPublish) {
+                    return;
+                }
+
+                if (publication != null) {
+                    skeleton.applyLayoutPublication(publication, progress);
+                }
+
+                // REFACTOR: @Jocs, should not use scroll bar to indicate a Zen Editor. refactor after support modern doc.
+                const editorRenderConfig = this._editorService.getEditorRenderConfig(unitId);
+                if (editorRenderConfig && !editorRenderConfig.scrollBar) {
+                    this._context.mainComponent?.makeDirty(true);
+                    this._context.components.get(DOCS_VIEW_KEY.BACKGROUND)?.makeDirty(true);
+                    return;
+                }
+
+                this._recalculateSizeBySkeleton(skeleton, progress);
+                if (progress.complete) {
+                    this._refreshPagePositionAndSelection();
+                } else if (isInitialLayout) {
+                    this._refreshPagePosition();
+                } else if (progress.didPublishAnchor) {
+                    // The foreground pass replaces the edited page's line and glyph objects.
+                    // Rebuild the caret/selection immediately from its stable document offsets;
+                    // otherwise TextRange keeps drawing against the previous page objects until
+                    // the background pass completes. Back-scroll deliberately ignores incomplete
+                    // layouts, so this geometry refresh cannot move the user's viewport.
+                    this._textSelectionManagerService.refreshSelection();
+                }
+
+                // Size and page translation belong to the same visual publication as
+                // page content. Mark render objects dirty only after both are ready so
+                // the browser cannot paint a left-aligned intermediate frame.
+                this._context.mainComponent?.makeDirty(true);
+                this._context.components.get(DOCS_VIEW_KEY.BACKGROUND)?.makeDirty(true);
+            },
+        };
+        if (this._docLayoutExecutorService.getExecutor() == null) {
+            this._layoutCoordinator.schedule(skeleton, options, callbacks);
+            return;
+        }
+
+        this._layoutCoordinator.scheduleWorker(
+            unitId,
+            skeleton,
+            this._docLayoutExecutorService,
+            options,
+            callbacks,
+            (error: unknown) => {
+                this._logService.error('[DocRenderController]: Worker layout failed; using main-thread layout.', error);
+                this._layoutCoordinator.schedule(skeleton, options, callbacks);
+            }
+        );
     }
 
     private _addNewRender() {
@@ -90,6 +366,26 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
 
         scene.attachControl();
 
+        const pointerDownSubscription = scene.onPointerDown$?.subscribeEvent(() => {
+            this._layoutCoordinator.deferBackgroundWork();
+        });
+        if (pointerDownSubscription != null) {
+            this.disposeWithMe(pointerDownSubscription);
+        }
+        if (typeof document !== 'undefined') {
+            this.disposeWithMe(merge(
+                fromEvent(document, 'keydown', { capture: true }),
+                fromEvent(document, 'beforeinput', { capture: true })
+            ).pipe(
+                takeUntil(this.dispose$)
+            ).subscribe(() => {
+                const currentDocUnit = this._univerInstanceService.getCurrentUnitOfType(UniverInstanceType.UNIVER_DOC);
+                if (currentDocUnit?.getUnitId() === this._context.unitId) {
+                    this._layoutCoordinator.deferBackgroundWork();
+                }
+            }));
+        }
+
         scene.onMouseWheel$.subscribeEvent((evt: unknown, state: EventState) => {
             const currentDocUnit = this._univerInstanceService.getCurrentUnitOfType(UniverInstanceType.UNIVER_DOC);
             if (currentDocUnit?.getUnitId() !== this._context.unitId) {
@@ -97,6 +393,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             }
 
             const e = evt as IWheelEvent;
+            this._layoutCoordinator.deferBackgroundWork();
             if (e.ctrlKey) {
                 const deltaFactor = Math.abs(e.deltaX);
                 let scrollNum = deltaFactor < 40 ? 0.2 : deltaFactor < 80 ? 0.4 : 0.2;
@@ -205,6 +502,11 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
 
         const { unitId } = this._context;
 
+        if (skeleton.getSkeletonData() == null) {
+            this._scheduleLayout(unitId, skeleton, { reason: 'initial' });
+            return;
+        }
+
         // REFACTOR: @Jocs, should not use scroll bar to indicate a Zen Editor. refactor after support modern doc.
         const editorRenderConfig = this._editorService.getEditorRenderConfig(unitId);
         if (editorRenderConfig && !editorRenderConfig.scrollBar) {
@@ -223,10 +525,21 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         this.disposeWithMe(this._commandService.onCommandExecuted((command: ICommandInfo) => {
             // TODO@Jocs: performance, only update the skeleton when the command is related to the current unit.
             if (updateCommandList.includes(command.id)) {
-                const params = command.params as IRichTextEditingMutationParams;
-                const { unitId } = params;
+                const params = command.params;
+                if (!isRichTextEditingMutationParams(params)) {
+                    return;
+                }
+                const { unitId, textRanges } = params;
+                if (!doesDocMutationRequireLayout(params.actions, this._context.unit.getSnapshot().drawings)) {
+                    return;
+                }
+                const bodyRanges = textRanges?.filter((range) => !range.segmentId) ?? [];
+                const invalidation = getBodyMutationInvalidation(params.actions, params.segmentId);
+                const anchor = invalidation?.oldStart ?? (bodyRanges.length > 0
+                    ? Math.min(...bodyRanges.map((range) => range.startOffset))
+                    : undefined);
 
-                this.reRender(unitId);
+                this.reRender(unitId, anchor, invalidation);
             }
         }));
     }
@@ -240,15 +553,23 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
     }
 
     private _refreshPagePositionAndSelection() {
+        this._refreshPagePosition();
+        if (this._isEditorRenderUnit()) {
+            return;
+        }
+
+        this._textSelectionManagerService.refreshSelection();
+    }
+
+    private _refreshPagePosition() {
         if (this._isEditorRenderUnit()) {
             return;
         }
 
         this._docPageLayoutService.calculatePagePosition();
-        this._textSelectionManagerService.refreshSelection();
     }
 
-    private _recalculateSizeBySkeleton(skeleton: DocumentSkeleton) {
+    private _recalculateSizeBySkeleton(skeleton: DocumentSkeleton, progress?: IDocumentLayoutProgress | null) {
         const { mainComponent, scene, unitId, components } = this._context;
 
         const docsComponent = mainComponent as Documents;
@@ -300,13 +621,44 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             }
         }
 
+        const layoutProgress = progress ?? skeleton.getLayoutProgress?.() ?? null;
+        if (layoutProgress != null && !layoutProgress.complete && pages.length > 0) {
+            const firstPage = pages[0];
+            if (documentFlavor === DocumentFlavor.MODERN) {
+                this._reservedLayoutHeight = Math.max(
+                    this._reservedLayoutHeight,
+                    layoutProgress.estimatedHeight + docsComponent.pageMarginTop * 2
+                );
+            } else if (docsComponent.pageLayoutType === PageLayoutType.VERTICAL) {
+                const estimatedHeight = layoutProgress.estimatedPageCount *
+                    (firstPage.pageHeight + docsComponent.pageMarginTop) + docsComponent.pageMarginTop;
+                this._reservedLayoutHeight = Math.max(this._reservedLayoutHeight, estimatedHeight);
+            } else {
+                const estimatedWidth = layoutProgress.estimatedPageCount *
+                    (firstPage.pageWidth + docsComponent.pageMarginLeft);
+                this._reservedLayoutWidth = Math.max(this._reservedLayoutWidth, estimatedWidth);
+            }
+
+            if (documentFlavor === DocumentFlavor.MODERN || docsComponent.pageLayoutType === PageLayoutType.VERTICAL) {
+                height = Math.max(height, this._reservedLayoutHeight);
+            } else {
+                width = Math.max(width, this._reservedLayoutWidth);
+            }
+        } else {
+            this._reservedLayoutWidth = width;
+            this._reservedLayoutHeight = height;
+        }
+
         docsComponent.resize(width, height);
         docBackground.resize(width, height);
 
         const editorRenderConfig = this._editorService.getEditorRenderConfig(unitId);
 
         // REFACTOR: @JOCS show not use scrollBar to indicate it's a Zen Editor.
-        if (!editorRenderConfig || editorRenderConfig.scrollBar) {
+        if (
+            (!editorRenderConfig || editorRenderConfig.scrollBar) &&
+            (scene.width !== width || scene.height !== height)
+        ) {
             scene.transformByState({ width, height });
         }
     }

@@ -27,6 +27,8 @@ import { getAnchorBounding } from '../../services/selection/text-range';
 const ANCHOR_WIDTH = 1.5;
 
 export class DocBackScrollRenderController extends RxDisposable implements IRenderModule {
+    private _pendingSelectionScrollFrame: number | null = null;
+
     constructor(
         private readonly _context: IRenderContext<DocumentDataModel>,
         @Inject(DocSelectionManagerService) private readonly _textSelectionManagerService: DocSelectionManagerService,
@@ -54,6 +56,29 @@ export class DocBackScrollRenderController extends RxDisposable implements IRend
                 return;
             }
 
+            this._scheduleScrollToSelection();
+        });
+    }
+
+    override dispose(): void {
+        if (this._pendingSelectionScrollFrame != null && typeof cancelAnimationFrame !== 'undefined') {
+            cancelAnimationFrame(this._pendingSelectionScrollFrame);
+        }
+        this._pendingSelectionScrollFrame = null;
+        super.dispose();
+    }
+
+    private _scheduleScrollToSelection(): void {
+        if (typeof requestAnimationFrame === 'undefined') {
+            this._scrollToSelection();
+            return;
+        }
+
+        if (this._pendingSelectionScrollFrame != null) {
+            cancelAnimationFrame(this._pendingSelectionScrollFrame);
+        }
+        this._pendingSelectionScrollFrame = requestAnimationFrame(() => {
+            this._pendingSelectionScrollFrame = null;
             this._scrollToSelection();
         });
     }
@@ -127,17 +152,26 @@ export class DocBackScrollRenderController extends RxDisposable implements IRend
 
     // Let the selection show on the current screen.
     private _scrollToSelection() {
+        const progress = this._docSkeletonManagerService.getSkeleton()?.getLayoutProgress?.();
+        if (progress != null && !progress.complete) {
+            return;
+        }
+
         const activeTextRange = this._textSelectionManagerService.getActiveTextRange();
         if (activeTextRange == null) {
             return;
         }
 
-        const { collapsed, startNodePosition } = activeTextRange;
+        const { collapsed } = activeTextRange;
 
         if (!collapsed) {
             return;
         }
 
-        this.scrollToNode(startNodePosition);
+        // A completed incremental layout replaces page and line objects. The
+        // selection's cached node path still belongs to the previous skeleton and
+        // can resolve to an unrelated table fragment. The document offset is the
+        // stable identity across reflow, so resolve a fresh node before scrolling.
+        this.scrollToRange(activeTextRange);
     }
 }

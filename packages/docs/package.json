@@ -26,6 +26,7 @@
     ],
     "exports": {
         ".": "./src/index.ts",
+        "./layout-executor": "./src/services/doc-layout-executor.service.ts",
         "./*": "./src/*",
         "./facade": "./src/facade/index.ts"
     },

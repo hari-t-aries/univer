@@ -16,7 +16,7 @@
 
 import type { DocumentDataModel, Nullable } from '@univerjs/core';
 import type { IRenderContext, IRenderModule } from '@univerjs/engine-render';
-import { Inject, isInternalEditorID, IUniverInstanceService, LocaleService, RxDisposable, UniverInstanceType } from '@univerjs/core';
+import { DocumentFlavor, Inject, isInternalEditorID, IUniverInstanceService, LocaleService, RxDisposable, UniverInstanceType } from '@univerjs/core';
 import { DocumentSkeleton, DocumentViewModel } from '@univerjs/engine-render';
 import { BehaviorSubject, takeUntil } from 'rxjs';
 
@@ -77,12 +77,23 @@ export class DocSkeletonManagerService extends RxDisposable implements IRenderMo
         return this._docViewModel;
     }
 
+    supportsIncrementalLayout(): boolean {
+        const documentFlavor = this._context.unit.getSnapshot().documentStyle?.documentFlavor;
+
+        return !isInternalEditorID(this._context.unitId) &&
+            (documentFlavor === DocumentFlavor.TRADITIONAL || documentFlavor === DocumentFlavor.MODERN);
+    }
+
     recalculate(): DocumentSkeleton {
         const skeleton = this._skeleton;
         skeleton.calculate();
+        this._publishSkeleton(skeleton);
+        return skeleton;
+    }
+
+    private _publishSkeleton(skeleton: DocumentSkeleton): void {
         this._currentSkeletonBefore$.next(skeleton);
         this._currentSkeleton$.next(skeleton);
-        return skeleton;
     }
 
     private _init() {
@@ -111,7 +122,17 @@ export class DocSkeletonManagerService extends RxDisposable implements IRenderMo
             this._skeleton = this._buildSkeleton(this._docViewModel);
         }
 
-        this.recalculate();
+        if (this.supportsIncrementalLayout()) {
+            // Interactive paginated and continuous documents lay out progressively in
+            // DocRenderController. Consumers that require an immediate complete skeleton (for
+            // example export) can still call recalculate().
+            this._publishSkeleton(this._skeleton);
+        } else {
+            // Internal editors use UNSPECIFIED and depend on a complete skeleton immediately for
+            // caret/input geometry. Keep the historical synchronous behavior for them and for
+            // unknown document flavors instead of guessing a pagination strategy.
+            this.recalculate();
+        }
 
         // sub: packages/docs/src/services/doc-interceptor/doc-interceptor.service.ts
         this._currentViewModel$.next(this._docViewModel);

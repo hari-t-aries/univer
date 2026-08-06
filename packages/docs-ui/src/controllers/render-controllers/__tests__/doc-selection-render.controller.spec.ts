@@ -18,11 +18,11 @@
 
 import type { EmbedInteractionBoundaryService } from '../../../services/doc-embed-integration.service';
 import { DOCS_NORMAL_EDITOR_UNIT_ID_KEY } from '@univerjs/core';
-import { EMBED_INTERACTION_BOUNDARY_OWNER_ATTRIBUTE, EmbedRuntimeFocusCoordinator } from '../../../services/doc-embed-integration.service';
 import { CURSOR_TYPE, DocumentEditArea } from '@univerjs/engine-render';
 import { Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SetDocZoomRatioOperation } from '../../../commands/operations/set-doc-zoom-ratio.operation';
+import { EMBED_INTERACTION_BOUNDARY_OWNER_ATTRIBUTE, EmbedRuntimeFocusCoordinator } from '../../../services/doc-embed-integration.service';
 import { DocSelectionRenderController } from '../doc-selection-render.controller';
 
 const neoGetDocObjectMock = vi.hoisted(() => vi.fn());
@@ -58,7 +58,7 @@ function createEventSubject() {
     };
 }
 
-function createController(options: { readonly?: boolean; hasEditor?: boolean; preserveHostFocus?: boolean; embedRecentInteraction?: boolean; embedContains?: boolean; unitId?: string; currentSelectionUnitId?: string; embedRuntimeFocusCoordinator?: EmbedRuntimeFocusCoordinator } = {}) {
+function createController(options: { readonly?: boolean; hasEditor?: boolean; preserveHostFocus?: boolean; embedRecentInteraction?: boolean; embedContains?: boolean; unitId?: string; currentSelectionUnitId?: string; embedRuntimeFocusCoordinator?: EmbedRuntimeFocusCoordinator; layoutProgress?: { reason: 'initial' | 'edit'; complete: boolean } | null } = {}) {
     const refreshSelection$ = new Subject<any>();
     const textSelectionInner$ = new Subject<any>();
     const currentSkeleton$ = new Subject<any>();
@@ -93,6 +93,7 @@ function createController(options: { readonly?: boolean; hasEditor?: boolean; pr
     neoGetDocObjectMock.mockReturnValue({ document, scene });
     const skeleton = {
         findEditAreaByCoord: vi.fn(() => ({ editArea: DocumentEditArea.HEADER })),
+        getLayoutProgress: vi.fn(() => options.layoutProgress ?? null),
     };
     const viewModel = {
         getEditArea: vi.fn(() => DocumentEditArea.FOOTER),
@@ -199,6 +200,23 @@ describe('DocSelectionRenderController', () => {
             [{ startOffset: 3, endOffset: 4 }],
             { unitId: 'doc-1', subUnitId: 'doc-1' }
         );
+
+        controller.dispose();
+    });
+
+    it('keeps the committed caret visible until the edited page snapshot is published', () => {
+        const { controller, refreshSelection$, docSelectionRenderService } = createController({
+            layoutProgress: { reason: 'edit', complete: false },
+        });
+
+        refreshSelection$.next({
+            unitId: 'doc-1',
+            docRanges: [{ startOffset: 9, endOffset: 9 }],
+            isEditing: true,
+        });
+
+        expect(docSelectionRenderService.removeAllRanges).not.toHaveBeenCalled();
+        expect(docSelectionRenderService.addDocRanges).not.toHaveBeenCalled();
 
         controller.dispose();
     });

@@ -99,6 +99,38 @@ describe('DocSelectionManagerService', () => {
         sub.unsubscribe();
     });
 
+    it('exposes pending logical offsets before render geometry commits', () => {
+        const service = createService();
+        service.__TEST_ONLY_setCurrentSelection({ unitId: 'doc-1', subUnitId: 'doc-1' });
+        service.__TEST_ONLY_add([{
+            startOffset: 2,
+            endOffset: 2,
+            collapsed: true,
+            isActive: true,
+        }] as never);
+
+        service.replaceDocRanges([{ startOffset: 9, endOffset: 9 }]);
+
+        expect(service.getActiveTextRange()).toMatchObject({
+            startOffset: 9,
+            endOffset: 9,
+            collapsed: true,
+            isActive: true,
+        });
+        expect(service.getDocRanges()).toEqual([expect.objectContaining({ startOffset: 9, endOffset: 9 })]);
+
+        service.__replaceTextRangesWithNoRefresh({
+            textRanges: [{ startOffset: 9, endOffset: 9, collapsed: true, isActive: true }],
+            rectRanges: [],
+            segmentId: '',
+            segmentPage: -1,
+            isEditing: true,
+            style: NORMAL_TEXT_SELECTION_PLUGIN_STYLE,
+        }, { unitId: 'doc-1', subUnitId: 'doc-1' });
+
+        expect(service.getActiveTextRange()?.startOffset).toBe(9);
+    });
+
     it('preserves selection options when refreshing an existing render selection', () => {
         const service = createService();
         const refreshes: unknown[] = [];

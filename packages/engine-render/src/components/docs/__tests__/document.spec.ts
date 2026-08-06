@@ -2040,4 +2040,47 @@ describe('documents render', () => {
 
         documents.dispose();
     });
+
+    it('draws only viewport-adjacent lines for an infinite-height modern page', () => {
+        const bodyPage = createPage(DocumentSkeletonPageType.BODY, '');
+        bodyPage.pageHeight = Number.POSITIVE_INFINITY;
+        bodyPage.height = 1020;
+        bodyPage.skeTables.clear();
+
+        const column = bodyPage.sections[0].columns[0];
+        const lines = [createLine(LineType.PARAGRAPH, 0), createLine(LineType.PARAGRAPH, 450), createLine(LineType.PARAGRAPH, 1000)];
+        for (const line of lines) {
+            line.parent = column;
+        }
+        column.lines = lines;
+
+        const skeletonData = {
+            pages: [bodyPage],
+            skeHeaders: new Map(),
+            skeFooters: new Map(),
+        };
+        bodyPage.parent = skeletonData;
+
+        const documents = new Documents('docs-modern-viewport', { getSkeletonData: () => skeletonData } as any, {
+            pageLayoutType: PageLayoutType.VERTICAL,
+            pageMarginLeft: 0,
+            pageMarginTop: 0,
+        });
+        const spanDraw = vi.fn();
+        vi.spyOn(documents as any, 'getExtensionsByOrder').mockReturnValue([{
+            uKey: 'DocsSpanExtension',
+            type: DOCS_EXTENSION_TYPE.SPAN,
+            extensionOffset: {},
+            clearCache: vi.fn(),
+            draw: spanDraw,
+        }] as any);
+
+        documents.draw(canvas.getContext(), {
+            viewBound: { left: 0, top: 400, right: 900, bottom: 500 },
+            cacheBound: { left: 0, top: 400, right: 900, bottom: 500 },
+        } as any);
+
+        expect(spanDraw).toHaveBeenCalledTimes(2);
+        documents.dispose();
+    });
 });

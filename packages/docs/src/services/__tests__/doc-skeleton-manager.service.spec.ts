@@ -17,7 +17,9 @@
 import {
     ContextService,
     DesktopLogService,
+    DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
     DocumentDataModel,
+    DocumentFlavor,
     IContextService,
     ILogService,
     Injector,
@@ -29,9 +31,9 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DocSkeletonManagerService } from '../doc-skeleton-manager.service';
 
-function createDocument() {
+function createDocument(options?: { documentFlavor?: DocumentFlavor; id?: string }) {
     return new DocumentDataModel({
-        id: 'doc-1',
+        id: options?.id ?? 'doc-1',
         body: {
             dataStream: 'Hello\r\n',
             paragraphs: [{ paragraphId: 'p1', startIndex: 5 }],
@@ -43,8 +45,25 @@ function createDocument() {
         },
         documentStyle: {
             pageSize: { width: 594, height: 840 },
+            documentFlavor: options?.documentFlavor ?? DocumentFlavor.TRADITIONAL,
         },
     });
+}
+
+function createService(document: DocumentDataModel) {
+    const injector = new Injector();
+    injector.add([IContextService, { useClass: ContextService }]);
+    injector.add([ILogService, { useClass: DesktopLogService }]);
+    injector.add([LocaleService]);
+    injector.add([IUniverInstanceService, { useClass: UniverInstanceService }]);
+    const univerInstanceService = injector.get(IUniverInstanceService) as UniverInstanceService;
+    univerInstanceService.__addUnit(document);
+
+    return injector.createInstance(DocSkeletonManagerService, {
+        unit: document,
+        unitId: document.getUnitId(),
+        type: UniverInstanceType.UNIVER_DOC,
+    } as never);
 }
 
 describe('DocSkeletonManagerService', () => {
@@ -71,20 +90,8 @@ describe('DocSkeletonManagerService', () => {
                 }),
             }),
         });
-        const injector = new Injector();
-        injector.add([IContextService, { useClass: ContextService }]);
-        injector.add([ILogService, { useClass: DesktopLogService }]);
-        injector.add([LocaleService]);
-        injector.add([IUniverInstanceService, { useClass: UniverInstanceService }]);
         const document = createDocument();
-        const univerInstanceService = injector.get(IUniverInstanceService) as UniverInstanceService;
-        univerInstanceService.__addUnit(document);
-
-        const service = injector.createInstance(DocSkeletonManagerService, {
-            unit: document,
-            unitId: 'doc-1',
-            type: UniverInstanceType.UNIVER_DOC,
-        } as never);
+        const service = createService(document);
 
         expect(service.getViewModel().getDataModel().getUnitId()).toBe('doc-1');
         expect(service.getSkeleton()).toBeTruthy();
@@ -96,5 +103,35 @@ describe('DocSkeletonManagerService', () => {
         expect(skeleton).toBe(service.getSkeleton());
         expect(publishedSkeletons).toEqual([skeleton, skeleton]);
         subscription.unsubscribe();
+    });
+
+    it.each([
+        ['internal editor', createDocument({ id: DOCS_NORMAL_EDITOR_UNIT_ID_KEY, documentFlavor: DocumentFlavor.UNSPECIFIED })],
+        ['unspecified document', createDocument({ id: 'unspecified-doc', documentFlavor: DocumentFlavor.UNSPECIFIED })],
+    ])('calculates %s synchronously before publishing', (_label, document) => {
+        const service = createService(document);
+
+        expect(service.getSkeleton().getSkeletonData()).not.toBeNull();
+        expect(service.supportsIncrementalLayout()).toBe(false);
+    });
+
+    it.each([
+        DocumentFlavor.TRADITIONAL,
+        DocumentFlavor.MODERN,
+    ])('enables incremental layout for an interactive document flavor: %s', (documentFlavor) => {
+        const service = createService(createDocument({ documentFlavor }));
+
+        expect(service.supportsIncrementalLayout()).toBe(true);
+        expect(service.getSkeleton().getSkeletonData()).toBeUndefined();
+    });
+
+    it('keeps an internal editor synchronous even if its flavor is paginated', () => {
+        const service = createService(createDocument({
+            id: DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
+            documentFlavor: DocumentFlavor.TRADITIONAL,
+        }));
+
+        expect(service.supportsIncrementalLayout()).toBe(false);
+        expect(service.getSkeleton().getSkeletonData()).not.toBeNull();
     });
 });

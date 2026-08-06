@@ -58,7 +58,7 @@ export {
 } from './components/docs/layout/doc-no-wrap-measure';
 export * from './components/docs/layout/doc-simple-skeleton';
 export { DocumentSkeleton } from './components/docs/layout/doc-skeleton';
-export type { IFindNodeRestrictions } from './components/docs/layout/doc-skeleton';
+export type { DocumentLayoutMode, DocumentLayoutReason, IDocumentLayoutInvalidation, IDocumentLayoutProgress, IFindNodeRestrictions } from './components/docs/layout/doc-skeleton';
 export {
     compareDocumentSkeletonNestedPagePathOrder,
     documentSkeletonLineIterator,

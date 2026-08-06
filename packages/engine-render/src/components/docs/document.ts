@@ -59,6 +59,7 @@ const DEFAULT_BORDER_COLOR: ITableCellBorder = {
 };
 const TABLE_VIEWPORT_BORDER_CLIP_PADDING = 2;
 const TABLE_OVERFLOW_INTERACTION_PADDING = 24;
+const CONTINUOUS_LAYOUT_LINE_OVERSCAN = 240;
 
 export interface IPageRenderConfig {
     page: IDocumentSkeletonPage;
@@ -429,6 +430,22 @@ export class Documents extends DocComponent {
                     for (let i = 0; i < linesCount; i++) {
                         const line = lines[i];
                         const { divides, asc = 0, type, lineHeight = 0 } = line;
+
+                        if (
+                            page.pageHeight === Number.POSITIVE_INFINITY &&
+                            bounds != null
+                        ) {
+                            const lineTop = pageTop + pagePaddingTop + section.top + line.top +
+                                (line.marginTop ?? 0) + (line.paddingTop ?? 0);
+                            const lineBottom = lineTop + lineHeight;
+                            const { top, bottom } = bounds.viewBound;
+                            if (
+                                lineBottom < top - CONTINUOUS_LAYOUT_LINE_OVERSCAN ||
+                                lineTop > bottom + CONTINUOUS_LAYOUT_LINE_OVERSCAN
+                            ) {
+                                continue;
+                            }
+                        }
 
                         const maxLineAsc = asc;
 

@@ -10,6 +10,7 @@ export const CLEANUP_DIRECTORIES = ['dist', 'lib', 'coverage'] as const;
 export const DEFAULT_BROWSER_TARGET = 'chrome88';
 export const DEFAULT_ENTRY_FILE = 'src/index.ts';
 export const FACADE_ENTRY_FILE = 'src/facade/index.ts';
+export const WORKER_ENTRY_FILE = 'src/worker.ts';
 export const LOCALE_DIRECTORY = 'src/locale';
 export const SOURCE_DIRECTORY = 'src';
 export const TYPE_BUILD_CONFIG_FILE = 'tsconfig.tsdown.build.json';

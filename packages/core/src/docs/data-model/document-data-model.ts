@@ -42,6 +42,17 @@ export const DEFAULT_DOC = {
     documentStyle: {},
 };
 
+function normalizeLegacyPageBreakSectionMetadata(body: IDocumentBody | undefined): IDocumentBody | undefined {
+    if (body?.dataStream == null || body.sectionBreaks == null) {
+        return body;
+    }
+
+    const sectionBreaks = body.sectionBreaks.filter(({ startIndex }) =>
+        body.dataStream[startIndex] === '\n' || startIndex <= 0 || body.dataStream[startIndex - 1] !== '\f'
+    );
+    return sectionBreaks.length === body.sectionBreaks.length ? body : { ...body, sectionBreaks };
+}
+
 function createDocumentSnapshot(snapshot: Partial<IDocumentData>): IDocumentData {
     if (snapshot.id != null && isInternalEditorID(snapshot.id)) {
         return { ...DEFAULT_DOC, ...snapshot } as IDocumentData;
@@ -68,6 +79,8 @@ function createDocumentSnapshot(snapshot: Partial<IDocumentData>): IDocumentData
     if (snapshot.body != null && snapshot.documentStyle?.defaultParagraphStyle === undefined) {
         delete mergedSnapshot.documentStyle.defaultParagraphStyle;
     }
+
+    mergedSnapshot.body = normalizeLegacyPageBreakSectionMetadata(mergedSnapshot.body);
 
     return mergedSnapshot;
 }

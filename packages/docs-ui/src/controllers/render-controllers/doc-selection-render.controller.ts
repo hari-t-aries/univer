@@ -93,6 +93,18 @@ export class DocSelectionRenderController extends Disposable implements IRenderM
                 if (unitId !== this._context.unitId) {
                     return;
                 }
+
+                const layoutProgress = this._docSkeletonManagerService.getSkeleton()?.getLayoutProgress?.();
+                if (
+                    isEditing &&
+                    layoutProgress?.reason === 'edit' &&
+                    !layoutProgress.complete
+                ) {
+                    // The mutation has already advanced the logical selection used by
+                    // subsequent input. Keep drawing the last committed caret until the
+                    // page snapshot containing the new offset is published atomically.
+                    return;
+                }
                 this._docSelectionRenderService.removeAllRanges();
                 this._docSelectionRenderService.addDocRanges(docRanges, isEditing, options);
             })

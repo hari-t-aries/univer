@@ -19,12 +19,67 @@
  */
 
 import { DOCS_NORMAL_EDITOR_UNIT_ID_KEY } from '@univerjs/core';
-import { EMBED_INTERACTION_BOUNDARY_OWNER_ATTRIBUTE, EmbedInteractionBoundaryService, EmbedRuntimeFocusCoordinator } from '../../../services/doc-embed-integration.service';
 import { Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
+import { EMBED_INTERACTION_BOUNDARY_OWNER_ATTRIBUTE, EmbedInteractionBoundaryService, EmbedRuntimeFocusCoordinator } from '../../../services/doc-embed-integration.service';
 import { DocInputController } from '../doc-input.controller';
 
 describe('DocInputController', () => {
+    it('uses the pending logical offsets while retaining the committed visual caret geometry', async () => {
+        const onInput$ = new Subject<unknown>();
+        const executeCommand = vi.fn();
+        const visualRange = {
+            segmentId: 'header-1',
+            startOffset: 8,
+            endOffset: 8,
+            collapsed: true,
+            startNodePosition: { glyph: 1 },
+        };
+
+        new DocInputController(
+            {
+                unitId: 'host-doc',
+                unit: {
+                    getSelfOrHeaderFooterModel: vi.fn(() => ({
+                        getBody: vi.fn(() => ({ dataStream: 'header text\r\n' })),
+                    })),
+                },
+            } as never,
+            { onInput$ } as never,
+            { getSkeleton: vi.fn(() => ({})) } as never,
+            {
+                getActiveTextRange: vi.fn(() => ({
+                    startOffset: 9,
+                    endOffset: 9,
+                    collapsed: true,
+                    segmentId: undefined,
+                })),
+            } as never,
+            { executeCommand } as never,
+            {
+                getDefaultStyle: vi.fn(() => ({})),
+                getStyleCache: vi.fn(() => ({})),
+            } as never
+        );
+
+        onInput$.next({
+            event: { defaultPrevented: false, data: 'b' },
+            content: 'b',
+            activeRange: visualRange,
+        });
+        await Promise.resolve();
+
+        expect(executeCommand).toHaveBeenCalledWith('doc.command.insert-text', expect.objectContaining({
+            range: expect.objectContaining({
+                segmentId: 'header-1',
+                startOffset: 9,
+                endOffset: 9,
+                collapsed: true,
+                startNodePosition: visualRange.startNodePosition,
+            }),
+        }));
+    });
+
     it('does not insert host document text while an embedded child runtime owns focus', async () => {
         const onInput$ = new Subject<unknown>();
         const executeCommand = vi.fn();
@@ -46,6 +101,7 @@ describe('DocInputController', () => {
             } as never,
             { onInput$ } as never,
             { getSkeleton: vi.fn(() => ({})) } as never,
+            { getActiveTextRange: vi.fn(() => null) } as never,
             { executeCommand } as never,
             {
                 getDefaultStyle: vi.fn(() => ({})),
@@ -91,6 +147,7 @@ describe('DocInputController', () => {
             } as never,
             { onInput$ } as never,
             { getSkeleton: vi.fn(() => ({})) } as never,
+            { getActiveTextRange: vi.fn(() => null) } as never,
             { executeCommand } as never,
             {
                 getDefaultStyle: vi.fn(() => ({})),
@@ -140,6 +197,7 @@ describe('DocInputController', () => {
             } as never,
             { onInput$ } as never,
             { getSkeleton: vi.fn(() => ({})) } as never,
+            { getActiveTextRange: vi.fn(() => null) } as never,
             { executeCommand } as never,
             {
                 getDefaultStyle: vi.fn(() => ({})),
@@ -195,6 +253,7 @@ describe('DocInputController', () => {
             } as never,
             { onInput$ } as never,
             { getSkeleton: vi.fn(() => ({})) } as never,
+            { getActiveTextRange: vi.fn(() => null) } as never,
             { executeCommand } as never,
             {
                 getDefaultStyle: vi.fn(() => ({})),
@@ -249,6 +308,7 @@ describe('DocInputController', () => {
             } as never,
             { onInput$ } as never,
             { getSkeleton: vi.fn(() => ({})) } as never,
+            { getActiveTextRange: vi.fn(() => null) } as never,
             { executeCommand } as never,
             {
                 getDefaultStyle: vi.fn(() => ({})),

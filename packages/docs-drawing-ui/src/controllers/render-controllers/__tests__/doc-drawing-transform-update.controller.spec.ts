@@ -41,6 +41,94 @@ describe('DocDrawingTransformUpdateController', () => {
         setDocsTableRenderViewportProvider(null);
     });
 
+    it('refreshes only incremental publications that can change drawing transforms', () => {
+        const drawing = {};
+        const pages = [
+            { headerId: undefined, footerId: undefined, pageWidth: 100, skeDrawings: new Map([['cover', drawing]]), skeTables: new Map() },
+            { headerId: undefined, footerId: undefined, pageWidth: 100, skeDrawings: new Map(), skeTables: new Map() },
+            { headerId: undefined, footerId: undefined, pageWidth: 100, skeDrawings: new Map([['later', drawing]]), skeTables: new Map() },
+        ];
+        const skeleton = {
+            getSkeletonData: () => ({
+                pages,
+                skeHeaders: new Map(),
+                skeFooters: new Map(),
+            }),
+        };
+        const controller = Object.create(DocDrawingTransformUpdateController.prototype) as unknown as {
+            _layoutProgressGeneration: number;
+            _publishedLayoutPageCount: number;
+            _publishedDrawingOccurrenceCount: number;
+            _shouldRefreshPublishedDrawings: (skeleton: unknown, progress: unknown) => boolean;
+        };
+        controller._layoutProgressGeneration = -1;
+        controller._publishedLayoutPageCount = 0;
+        controller._publishedDrawingOccurrenceCount = 0;
+        const progress = (overrides: Record<string, unknown>) => ({
+            generation: 1,
+            didPublish: true,
+            didPublishAnchor: false,
+            publishedPageCount: 1,
+            reason: 'initial',
+            complete: false,
+            ...overrides,
+        });
+
+        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress({}))).toBe(true);
+        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress({ publishedPageCount: 2 }))).toBe(false);
+        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress({ publishedPageCount: 3 }))).toBe(true);
+        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress({
+            generation: 2,
+            reason: 'edit',
+            publishedPageCount: 3,
+        }))).toBe(false);
+        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress({
+            generation: 2,
+            reason: 'edit',
+            didPublishAnchor: true,
+            publishedPageCount: 3,
+        }))).toBe(true);
+    });
+
+    it('refreshes when a later anchor resolves a drawing onto an already published page', () => {
+        const firstPageDrawings = new Map();
+        const pages = [
+            { headerId: undefined, footerId: undefined, pageWidth: 100, skeDrawings: firstPageDrawings, skeTables: new Map() },
+            { headerId: undefined, footerId: undefined, pageWidth: 100, skeDrawings: new Map(), skeTables: new Map() },
+        ];
+        const skeleton = {
+            getSkeletonData: () => ({
+                pages,
+                skeHeaders: new Map(),
+                skeFooters: new Map(),
+            }),
+        };
+        const controller = Object.create(DocDrawingTransformUpdateController.prototype) as unknown as {
+            _layoutProgressGeneration: number;
+            _publishedLayoutPageCount: number;
+            _publishedDrawingOccurrenceCount: number;
+            _shouldRefreshPublishedDrawings: (skeleton: unknown, progress: unknown) => boolean;
+        };
+        controller._layoutProgressGeneration = -1;
+        controller._publishedLayoutPageCount = 0;
+        controller._publishedDrawingOccurrenceCount = 0;
+        const progress = (publishedPageCount: number) => ({
+            generation: 1,
+            didPublish: true,
+            didPublishAnchor: false,
+            publishedPageCount,
+            reason: 'edit',
+            complete: false,
+        });
+
+        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress(1))).toBe(false);
+        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress(2))).toBe(false);
+
+        firstPageDrawings.set('late-drawing', {});
+
+        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress(2))).toBe(true);
+    });
+
     it('projects drawings in table cells through table, row, cell and scroll offsets', () => {
         setDocsTableRenderViewportProvider((unitId, tableId) => {
             if (unitId !== 'unit-1' || tableId !== 'table-1') {
@@ -118,12 +206,16 @@ describe('DocDrawingTransformUpdateController', () => {
 
     it('refreshes normal, table-cell, header, and multi-transform drawings into drawing notifications', () => {
         const selectedShape = {};
+        const currentDrawings: Record<string, unknown> = {};
         const transformer = {
             getSelectedObjectMap: vi.fn(() => new Map([['multi-drawing', selectedShape]])),
             setSelectedControl: vi.fn(),
         };
         const context = {
             unitId: 'unit-1',
+            unit: {
+                getSnapshot: vi.fn(() => ({ drawings: currentDrawings })),
+            },
             mainComponent: {
                 left: 5,
                 top: 7,
@@ -181,6 +273,16 @@ describe('DocDrawingTransformUpdateController', () => {
                     positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 99 },
                     positionV: { relativeFrom: ObjectRelativeFromV.PAGE, posOffset: 88 },
                 },
+            },
+        };
+        currentDrawings['page-relative-drawing'] = {
+            ...pageRelativeDrawing.drawingOrigin,
+            behindDoc: BooleanNumber.FALSE,
+            docTransform: {
+                angle: 6,
+                size: { width: 31, height: 41 },
+                positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 109 },
+                positionV: { relativeFrom: ObjectRelativeFromV.PAGE, posOffset: 98 },
             },
         };
         const squareDrawing = {
@@ -324,8 +426,8 @@ describe('DocDrawingTransformUpdateController', () => {
             }),
             expect.objectContaining({
                 drawingId: 'page-relative-drawing',
-                behindText: true,
-                transform: expect.objectContaining({ left: 104, top: 95, width: 30, height: 40, angle: 5 }),
+                behindText: false,
+                transform: expect.objectContaining({ left: 114, top: 105, width: 31, height: 41, angle: 6 }),
             }),
             expect.objectContaining({
                 drawingId: 'square-drawing',

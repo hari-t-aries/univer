@@ -438,6 +438,119 @@ export function createSkeletonCellPages(
     return pages;
 }
 
+export interface ICellSkeletonBuildState {
+    ctx: ILayoutContext;
+    viewModel: DocumentViewModel;
+    cellNode: DataStreamTreeNode;
+    sectionNode: DataStreamTreeNode;
+    sectionBreakConfig: ISectionBreakConfig;
+    cellSectionBreakConfig: ISectionBreakConfig;
+    tableConfig: ITable;
+    paragraphIndex: number;
+    layoutAnchor: Nullable<number>;
+    pages: IDocumentSkeletonPage[];
+    complete: boolean;
+    requiresSyncFallback: boolean;
+}
+
+export function startSkeletonCellPagesBuild(
+    ctx: ILayoutContext,
+    viewModel: DocumentViewModel,
+    cellNode: DataStreamTreeNode,
+    sectionBreakConfig: ISectionBreakConfig,
+    tableConfig: ITable,
+    row: number,
+    col: number,
+    availableHeight: number = Number.POSITIVE_INFINITY,
+    maxCellPageHeight: number = Number.POSITIVE_INFINITY
+): ICellSkeletonBuildState {
+    const sectionNode = cellNode.children[0];
+    const { page, sectionBreakConfig: cellSectionBreakConfig } = createNullCellPage(
+        ctx,
+        sectionBreakConfig,
+        tableConfig,
+        row,
+        col,
+        availableHeight,
+        maxCellPageHeight
+    );
+    page.type = DocumentSkeletonPageType.CELL;
+    page.segmentId = tableConfig.tableId;
+
+    const layoutAnchor = ctx.layoutStartPointer[tableConfig.tableId];
+    ctx.layoutStartPointer[tableConfig.tableId] = null;
+
+    return {
+        ctx,
+        viewModel,
+        cellNode,
+        sectionNode,
+        sectionBreakConfig,
+        cellSectionBreakConfig,
+        tableConfig,
+        paragraphIndex: 0,
+        layoutAnchor,
+        pages: [page],
+        complete: false,
+        requiresSyncFallback: false,
+    };
+}
+
+export function stepSkeletonCellPagesBuild(state: ICellSkeletonBuildState): boolean {
+    if (state.complete) {
+        return true;
+    }
+
+    const currentPage = state.pages[state.pages.length - 1];
+    const result = dealWithSection(
+        state.ctx,
+        state.viewModel,
+        state.sectionNode,
+        currentPage,
+        state.cellSectionBreakConfig,
+        state.layoutAnchor,
+        {
+            startParagraphIndex: state.paragraphIndex,
+            maxParagraphs: 1,
+        }
+    );
+
+    if (result.pages[0] === currentPage) {
+        result.pages.shift();
+    }
+    state.pages.push(...result.pages);
+    state.paragraphIndex = result.nextParagraphIndex;
+    state.layoutAnchor = null;
+
+    if (state.ctx.isDirty) {
+        state.requiresSyncFallback = true;
+        state.complete = true;
+        return true;
+    }
+
+    if (result.complete) {
+        for (const page of state.pages) {
+            page.type = DocumentSkeletonPageType.CELL;
+            page.segmentId = state.tableConfig.tableId;
+        }
+        updateBlockIndex(
+            state.pages,
+            state.cellNode.startIndex,
+            state.sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy()
+        );
+        applyTrailingBlockRangeSpaceBelow(
+            state.pages,
+            state.ctx.dataModel?.getBody?.(),
+            state.cellNode.endIndex
+        );
+        updateInlineDrawingCoordsAndBorder(state.ctx, state.pages);
+        expandCellPageHeightForInlineDrawings(state.pages);
+        state.complete = true;
+    }
+
+    return state.complete;
+}
+
 export function expandCellPageHeightForInlineDrawings(pages: IDocumentSkeletonPage[]) {
     for (const page of pages) {
         page.skeDrawings?.forEach((drawing) => {

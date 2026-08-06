@@ -581,7 +581,11 @@ export class DocParagraphMenuService extends Disposable implements IRenderModule
         };
 
         this.hideParagraphMenu(true);
-        const getFirstLine = () => getTableAnchorRect(this._docEventManagerService.tableBounds.get(table.tableId) ?? tableBound);
+        const getFirstLine = () => getTableAnchorRect(
+            this._docEventManagerService.isLargeDocument
+                ? tableBound
+                : this._docEventManagerService.tableBounds.get(table.tableId) ?? tableBound
+        );
         const disposable = this._docPopupManagerService.attachPopupToRect(
             getFirstLine,
             {

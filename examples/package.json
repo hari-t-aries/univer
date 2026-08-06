@@ -28,6 +28,7 @@
         "@univerjs/docs-drawing-ui": "workspace:*",
         "@univerjs/docs-find-replace": "workspace:*",
         "@univerjs/docs-hyper-link-ui": "workspace:*",
+        "@univerjs/docs-layout-worker": "workspace:*",
         "@univerjs/docs-mention-ui": "workspace:*",
         "@univerjs/docs-quick-insert-ui": "workspace:*",
         "@univerjs/docs-thread-comment-ui": "workspace:*",

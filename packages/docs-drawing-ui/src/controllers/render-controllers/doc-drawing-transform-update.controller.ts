@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, ICommandInfo, IDrawingParam, ITransformState } from '@univerjs/core';
+import type { DocumentDataModel, ICommandInfo, IDocDrawingBase, IDrawingParam, ITransformState } from '@univerjs/core';
 import type { IRichTextEditingMutationParams } from '@univerjs/docs';
-import type { Documents, DocumentSkeleton, IDocsCustomBlockRenderViewport, IDocsTableRenderViewport, IDocumentSkeletonHeaderFooter, IDocumentSkeletonPage, IDocumentSkeletonRow, IDocumentSkeletonTable, Image, IRenderContext, IRenderModule } from '@univerjs/engine-render';
+import type { DocumentSkeleton, IDocsCustomBlockRenderViewport, IDocsTableRenderViewport, IDocumentLayoutProgress, IDocumentSkeletonCached, IDocumentSkeletonHeaderFooter, IDocumentSkeletonPage, IDocumentSkeletonRow, IDocumentSkeletonTable, Image, IRenderContext, IRenderModule } from '@univerjs/engine-render';
 import {
     AlignTypeH,
     AlignTypeV,
@@ -35,8 +35,8 @@ import {
 import { DocSkeletonManagerService, RichTextEditingMutation } from '@univerjs/docs';
 import { IEditorService, SetDocZoomRatioOperation } from '@univerjs/docs-ui';
 import { IDrawingManagerService } from '@univerjs/drawing';
-import { getDocsTableRenderViewport, getTableIdAndSliceIndex, Liquid, TRANSFORM_CHANGE_OBSERVABLE_TYPE } from '@univerjs/engine-render';
-import { debounceTime, filter, merge } from 'rxjs';
+import { Documents, getDocsTableRenderViewport, getTableIdAndSliceIndex, Liquid, TRANSFORM_CHANGE_OBSERVABLE_TYPE } from '@univerjs/engine-render';
+import { animationFrames, debounceTime, EMPTY, filter, map, merge, startWith, switchMap, take } from 'rxjs';
 import { DocRefreshDrawingsService } from '../../services/doc-refresh-drawings.service';
 
 interface IDrawingParamsWithBehindText {
@@ -62,6 +62,21 @@ interface IDrawingClipBounds {
 
 interface IDrawingTransformStateWithClipBounds extends ITransformState {
     clipBounds?: IDrawingClipBounds;
+}
+
+/**
+ * Overlay drawings do not participate in text layout. While their skeleton
+ * anchor remains valid, use the latest model transform so drag/resize/front-
+ * behind changes can paint immediately without rebuilding document pages.
+ */
+export function getDocsOverlayRuntimeDrawing(
+    skeletonDrawing: Pick<IDocDrawingBase, 'docTransform' | 'layoutType'> & Partial<IDocDrawingBase>,
+    currentDrawing: (Pick<IDocDrawingBase, 'docTransform' | 'layoutType'> & Partial<IDocDrawingBase>) | undefined
+): Pick<IDocDrawingBase, 'docTransform' | 'layoutType'> & Partial<IDocDrawingBase> {
+    return skeletonDrawing.layoutType === PositionedObjectLayoutType.WRAP_NONE &&
+        currentDrawing?.layoutType === PositionedObjectLayoutType.WRAP_NONE
+        ? currentDrawing
+        : skeletonDrawing;
 }
 
 export function getDocsDrawingPageClipBounds(config: {
@@ -222,8 +237,96 @@ function hasHorizontalTableViewport(viewport: IDocsTableRenderViewport | null | 
         (viewport.leadingInsetLeft ?? 0) + viewport.contentWidth + (viewport.trailingInsetRight ?? 0) > viewport.viewportWidth;
 }
 
+function hasSkeletonPageDrawings(page: IDocumentSkeletonPage | IDocumentSkeletonHeaderFooter): boolean {
+    if (page.skeDrawings.size > 0) {
+        return true;
+    }
+
+    let hasDrawings = false;
+    page.skeTables?.forEach((table) => {
+        table.rows.forEach((row) => {
+            row.cells.forEach((cell) => {
+                if (hasSkeletonPageDrawings(cell)) {
+                    hasDrawings = true;
+                }
+            });
+        });
+    });
+
+    return hasDrawings;
+}
+
+function countSkeletonPageDrawings(page: IDocumentSkeletonPage | IDocumentSkeletonHeaderFooter): number {
+    let count = page.skeDrawings.size;
+    page.skeTables?.forEach((table) => {
+        table.rows.forEach((row) => {
+            row.cells.forEach((cell) => {
+                count += countSkeletonPageDrawings(cell);
+            });
+        });
+    });
+    return count;
+}
+
+function countPublishedDrawingOccurrences(
+    skeletonData: IDocumentSkeletonCached,
+    publishedPageCount: number
+): number {
+    let count = 0;
+    for (let index = 0; index < publishedPageCount; index++) {
+        const page = skeletonData.pages[index];
+        count += countSkeletonPageDrawings(page);
+
+        const header = page.headerId == null
+            ? undefined
+            : skeletonData.skeHeaders.get(page.headerId)?.get(page.pageWidth);
+        if (header != null) {
+            count += countSkeletonPageDrawings(header);
+        }
+
+        const footer = page.footerId == null
+            ? undefined
+            : skeletonData.skeFooters.get(page.footerId)?.get(page.pageWidth);
+        if (footer != null) {
+            count += countSkeletonPageDrawings(footer);
+        }
+    }
+    return count;
+}
+
+function hasNewPublishedPageDrawings(
+    skeletonData: IDocumentSkeletonCached,
+    startPageIndex: number,
+    publishedPageCount: number
+): boolean {
+    for (let index = startPageIndex; index < publishedPageCount; index++) {
+        const page = skeletonData.pages[index];
+        if (hasSkeletonPageDrawings(page)) {
+            return true;
+        }
+
+        const header = page.headerId == null
+            ? undefined
+            : skeletonData.skeHeaders.get(page.headerId)?.get(page.pageWidth);
+        if (header != null && hasSkeletonPageDrawings(header)) {
+            return true;
+        }
+
+        const footer = page.footerId == null
+            ? undefined
+            : skeletonData.skeFooters.get(page.footerId)?.get(page.pageWidth);
+        if (footer != null && hasSkeletonPageDrawings(footer)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 export class DocDrawingTransformUpdateController extends Disposable implements IRenderModule {
     private _liquid = new Liquid();
+    private _layoutProgressGeneration = -1;
+    private _publishedLayoutPageCount = 0;
+    private _publishedDrawingOccurrenceCount = 0;
 
     constructor(
         private readonly _context: IRenderContext<DocumentDataModel>,
@@ -250,12 +353,47 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
 
     private _initialRenderRefresh() {
         this.disposeWithMe(
-            this._docSkeletonManagerService.currentSkeleton$.subscribe((documentSkeleton) => {
-                if (documentSkeleton == null) {
-                    return;
-                }
+            this._docSkeletonManagerService.currentSkeleton$.pipe(
+                switchMap((documentSkeleton) => {
+                    this._layoutProgressGeneration = -1;
+                    this._publishedLayoutPageCount = 0;
+                    this._publishedDrawingOccurrenceCount = 0;
 
-                this._refreshDrawing(documentSkeleton);
+                    if (documentSkeleton == null) {
+                        return EMPTY;
+                    }
+
+                    this._refreshDrawing(documentSkeleton);
+                    // The document component is attached offscreen before it is positioned. Bind once
+                    // it becomes renderable so drawings never expose their temporary origin transform.
+                    const positionRefresh$ = animationFrames().pipe(
+                        startWith(null),
+                        map(() => this._context.mainComponent),
+                        filter((documentComponent): documentComponent is Documents => documentComponent instanceof Documents &&
+                            documentComponent.left > -10000 &&
+                            documentComponent.top > -10000),
+                        take(1),
+                        switchMap((documentComponent) => fromEventSubject(documentComponent.onTransformChange$).pipe(
+                            filter((evt) => evt.type === TRANSFORM_CHANGE_OBSERVABLE_TYPE.translate &&
+                                'left' in evt.value &&
+                                'left' in evt.preValue &&
+                                (evt.value.left !== evt.preValue.left || evt.value.top !== evt.preValue.top)),
+                            map(() => ({ documentSkeleton, progress: null })),
+                            startWith({ documentSkeleton, progress: null })
+                        ))
+                    );
+
+                    return merge(
+                        documentSkeleton.layoutProgress$.pipe(
+                            map((progress) => ({ documentSkeleton, progress }))
+                        ),
+                        positionRefresh$
+                    );
+                })
+            ).subscribe(({ documentSkeleton, progress }) => {
+                if (progress == null || this._shouldRefreshPublishedDrawings(documentSkeleton, progress)) {
+                    this._refreshDrawing(documentSkeleton);
+                }
             })
         );
 
@@ -268,6 +406,45 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
                 this._refreshDrawing(skeleton);
             })
         );
+    }
+
+    private _shouldRefreshPublishedDrawings(
+        skeleton: DocumentSkeleton,
+        progress: IDocumentLayoutProgress
+    ): boolean {
+        if (!progress.didPublish && !progress.complete) {
+            return false;
+        }
+
+        const isNewGeneration = progress.generation !== this._layoutProgressGeneration;
+        if (isNewGeneration) {
+            this._layoutProgressGeneration = progress.generation;
+            this._publishedLayoutPageCount = 0;
+            this._publishedDrawingOccurrenceCount = 0;
+        }
+
+        const skeletonData = skeleton.getSkeletonData();
+        if (skeletonData == null) {
+            return false;
+        }
+
+        const previousPublishedPageCount = this._publishedLayoutPageCount;
+        const publishedPageCount = Math.min(progress.publishedPageCount, skeletonData.pages.length);
+        this._publishedLayoutPageCount = Math.max(previousPublishedPageCount, publishedPageCount);
+
+        const drawingOccurrenceCount = countPublishedDrawingOccurrences(skeletonData, publishedPageCount);
+        const didDrawingOccurrencesChange = !(isNewGeneration && progress.reason === 'edit') &&
+            drawingOccurrenceCount !== this._publishedDrawingOccurrenceCount;
+        this._publishedDrawingOccurrenceCount = drawingOccurrenceCount;
+
+        if (progress.complete || progress.didPublishAnchor || didDrawingOccurrencesChange) {
+            return true;
+        }
+        if (isNewGeneration && progress.reason === 'edit') {
+            return false;
+        }
+
+        return hasNewPublishedPageDrawings(skeletonData, previousPublishedPageCount, publishedPageCount);
     }
 
     private _commandExecutedListener() {
@@ -505,9 +682,14 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
         } as IDocumentSkeletonPage);
 
         skeDrawings.forEach((drawing) => {
-            const { aLeft, aTop, height, width, angle, drawingId, drawingOrigin } = drawing;
-            const behindText = getDocsDrawingBehindText({ drawingOrigin, hostPage });
-            const { isMultiTransform = BooleanNumber.FALSE } = drawingOrigin;
+            const { aLeft, aTop, angle: skeletonAngle, drawingId, drawingOrigin, height: skeletonHeight, width: skeletonWidth } = drawing;
+            const currentDrawing = this._context.unit?.getSnapshot?.().drawings?.[drawingId];
+            const runtimeDrawing = getDocsOverlayRuntimeDrawing(drawingOrigin, currentDrawing);
+            const { angle = skeletonAngle, size } = runtimeDrawing.docTransform;
+            const height = size?.height ?? skeletonHeight;
+            const width = size?.width ?? skeletonWidth;
+            const behindText = getDocsDrawingBehindText({ drawingOrigin: runtimeDrawing, hostPage });
+            const { isMultiTransform = BooleanNumber.FALSE } = runtimeDrawing;
             const clipDrawing = {
                 behindText,
                 transform: {
@@ -529,7 +711,7 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
                 clipOffsetTop: clipOffset?.top,
                 page: clipPage,
             });
-            const pageRelativeAnchorPage = drawingOrigin.layoutType === PositionedObjectLayoutType.WRAP_NONE
+            const pageRelativeAnchorPage = runtimeDrawing.layoutType === PositionedObjectLayoutType.WRAP_NONE
                 ? getDocsPageRelativeDrawingAnchorPage({
                     page,
                     clipPage,
@@ -539,14 +721,14 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
             const pageRelativeLeft = pageRelativeAnchorPage != null
                 ? getDocsPageRelativeDrawingLeft({
                     hostPage: pageRelativeAnchorPage,
-                    positionH: drawingOrigin.docTransform.positionH,
+                    positionH: runtimeDrawing.docTransform.positionH,
                     width,
                 })
                 : undefined;
             const pageRelativeTop = pageRelativeAnchorPage != null
                 ? getDocsPageRelativeDrawingTop({
                     hostPage: pageRelativeAnchorPage,
-                    positionV: drawingOrigin.docTransform.positionV,
+                    positionV: runtimeDrawing.docTransform.positionV,
                     height,
                 })
                 : undefined;
@@ -557,8 +739,8 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
                 height,
                 angle,
                 // The layout engine resolves position and size, while flips remain drawing metadata.
-                flipX: drawingOrigin.docTransform.flipX,
-                flipY: drawingOrigin.docTransform.flipY,
+                flipX: runtimeDrawing.docTransform.flipX,
+                flipY: runtimeDrawing.docTransform.flipY,
                 clipBounds: pageClipBounds,
             } as IDrawingTransformStateWithClipBounds;
             if (updateDrawingMap[drawingId] == null) {
@@ -595,6 +777,10 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
         page.skeTables?.forEach((table) => {
             table.rows.forEach((row) => {
                 row.cells.forEach((cell) => {
+                    if ((cell.skeDrawings?.size ?? 0) === 0 && (cell.skeTables?.size ?? 0) === 0) {
+                        return;
+                    }
+
                     const cellOffset = getDocsTableCellDrawingOffset(unitId, table, row, cell);
                     const marginTop = baseMarginTop + cellOffset.top;
                     const marginLeft = baseMarginLeft + cellOffset.left;

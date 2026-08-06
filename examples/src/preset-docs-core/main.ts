@@ -1,4 +1,5 @@
 import type { FUniver, Univer } from '@univerjs/presets';
+import { UniverDocsLayoutWorkerPlugin } from '@univerjs/docs-layout-worker';
 import { DEFAULT_DOCUMENT_DATA_SIMPLE } from '@univerjs/mockdata';
 import { UniverDocsCorePreset } from '@univerjs/preset-docs-core';
 import UniverPresetDocsCoreZhCN from '@univerjs/preset-docs-core/locales/zh-CN';
@@ -33,6 +34,9 @@ const { univer, univerAPI } = createUniver({
     ],
 });
 
+univer.registerPlugin(UniverDocsLayoutWorkerPlugin, {
+    workerFactory: () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }),
+});
 univer.createUnit(UniverInstanceType.UNIVER_DOC, DEFAULT_DOCUMENT_DATA_SIMPLE);
 
 window.univer = univer;

@@ -350,6 +350,9 @@ describe('DocumentViewModel', () => {
             viewModel.reset(newModel);
             expect(viewModel.getDataModel()).toBe(newModel);
             expect(viewModel.getTextRun(0)?.ed).toBe(1);
+            expect(viewModel.getSectionBreak(2)).toBeUndefined();
+            expect(viewModel.getCustomBlock(1)).toBeUndefined();
+            expect(viewModel.getTableByStartIndex(3)).toBeUndefined();
 
             expect(viewModel.findTableNodeById('not-exists')).toBeUndefined();
             const maps = viewModel.getHeaderFooterTreeMap();

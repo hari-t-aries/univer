@@ -314,4 +314,26 @@ describe('DocumentDataModel + RichTextBuilder integration', () => {
         expect(model.sliceBody(0, 5)?.dataStream).toContain('Reset');
         model.dispose();
     });
+
+    it('normalizes legacy section metadata that follows page breaks when loading a document', () => {
+        const model = new DocumentDataModel({
+            id: 'legacy-page-breaks',
+            body: {
+                dataStream: 'Before\r\n\fAfter\r\n\fTail\r\n\n',
+                paragraphs: [
+                    { startIndex: 6, paragraphId: 'before' },
+                    { startIndex: 14, paragraphId: 'after' },
+                    { startIndex: 21, paragraphId: 'tail' },
+                ],
+                sectionBreaks: [
+                    { startIndex: 9, sectionId: 'legacy-1' },
+                    { startIndex: 17, sectionId: 'legacy-2' },
+                    { startIndex: 23, sectionId: 'final' },
+                ],
+            },
+        });
+
+        expect(model.getBody()?.sectionBreaks).toEqual([{ startIndex: 23, sectionId: 'final' }]);
+        model.dispose();
+    });
 });

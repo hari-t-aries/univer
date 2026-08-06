@@ -407,6 +407,15 @@ export class DocumentViewModel implements IDisposable {
     }
 
     reset(documentDataModel: DocumentDataModel) {
+        this._children.forEach((child) => child.dispose());
+        this._textRunsCache.clear();
+        this._paragraphCache.clear();
+        this._sectionBreakCache.clear();
+        this._customBlockCache.clear();
+        this._tableCache.clear();
+        this._columnGroupCache.clear();
+        this._tableNodeCache.clear();
+
         this._documentDataModel = documentDataModel;
 
         const body = documentDataModel.getBody()!;

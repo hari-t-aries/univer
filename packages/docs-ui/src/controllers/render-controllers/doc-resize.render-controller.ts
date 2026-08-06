@@ -21,6 +21,23 @@ import { TRANSFORM_CHANGE_OBSERVABLE_TYPE } from '@univerjs/engine-render';
 import { animationFrameScheduler, filter, throttleTime } from 'rxjs';
 import { DocPageLayoutService } from '../../services/doc-page-layout.service';
 
+export function hasRenderableDocSkeleton(component: unknown): boolean {
+    if (typeof component !== 'object' || component == null ||
+        !('getSkeleton' in component) || typeof component.getSkeleton !== 'function') {
+        return false;
+    }
+
+    const skeleton = component.getSkeleton();
+    if (typeof skeleton !== 'object' || skeleton == null ||
+        !('getSkeletonData' in skeleton) || typeof skeleton.getSkeletonData !== 'function') {
+        return false;
+    }
+
+    const skeletonData = skeleton.getSkeletonData();
+    return typeof skeletonData === 'object' && skeletonData != null &&
+        'pages' in skeletonData && Array.isArray(skeletonData.pages) && skeletonData.pages.length > 0;
+}
+
 // REFACTOR: @JOCS, move to new-docs package.
 export class DocResizeRenderController extends Disposable implements IRenderModule {
     constructor(
@@ -43,6 +60,14 @@ export class DocResizeRenderController extends Disposable implements IRenderModu
                 throttleTime(0, animationFrameScheduler)
             ).subscribe(() => {
                 if (this._disposed) {
+                    return;
+                }
+
+                // Keep the default 1500px document component offscreen until the
+                // first stable incremental publication supplies real page geometry.
+                // DocRenderController positions that publication atomically; exposing
+                // the default size here causes a left-aligned blank-page flash.
+                if (!hasRenderableDocSkeleton(this._context.mainComponent)) {
                     return;
                 }
 

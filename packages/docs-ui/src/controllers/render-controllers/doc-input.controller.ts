@@ -19,11 +19,11 @@ import type { IInsertTextCommandParams } from '@univerjs/docs';
 import type { IRenderContext, IRenderModule } from '@univerjs/engine-render';
 import type { Subscription } from 'rxjs';
 import { Disposable, ICommandService, Inject, Optional, SHEET_EDITOR_UNITS } from '@univerjs/core';
-import { DocSkeletonManagerService, InsertTextCommand } from '@univerjs/docs';
+import { DocSelectionManagerService, DocSkeletonManagerService, InsertTextCommand } from '@univerjs/docs';
 import { getCustomDecorationAtPosition, getCustomRangeAtPosition, getTextRunAtPosition } from '../../basics/paragraph';
 import { AfterSpaceCommand } from '../../commands/commands/auto-format.command';
-import { DocMenuStyleService } from '../../services/doc-menu-style.service';
 import { IDocEmbedInteractionBoundaryService, IDocEmbedRuntimeFocusCoordinator } from '../../services/doc-embed-integration.service';
+import { DocMenuStyleService } from '../../services/doc-menu-style.service';
 import { DocSelectionRenderService } from '../../services/selection/doc-selection-render.service';
 
 export class DocInputController extends Disposable implements IRenderModule {
@@ -33,6 +33,7 @@ export class DocInputController extends Disposable implements IRenderModule {
         private readonly _context: IRenderContext<DocumentDataModel>,
         @Inject(DocSelectionRenderService) private readonly _docSelectionRenderService: DocSelectionRenderService,
         @Inject(DocSkeletonManagerService) private readonly _docSkeletonManagerService: DocSkeletonManagerService,
+        @Inject(DocSelectionManagerService) private readonly _docSelectionManagerService: DocSelectionManagerService,
         @ICommandService private readonly _commandService: ICommandService,
         @Inject(DocMenuStyleService) private readonly _docMenuStyleService: DocMenuStyleService,
         @Optional(IDocEmbedInteractionBoundaryService) _embedInteractionBoundaryService?: IDocEmbedInteractionBoundaryService,
@@ -78,7 +79,19 @@ export class DocInputController extends Disposable implements IRenderModule {
                 return;
             }
 
-            const { segmentId } = activeRange;
+            const logicalActiveRange = this._docSelectionManagerService.getActiveTextRange();
+            const activeSegmentId = activeRange.segmentId ?? '';
+            const logicalSegmentId = logicalActiveRange?.segmentId ?? activeSegmentId;
+            const inputRange = logicalActiveRange != null && logicalSegmentId === activeSegmentId
+                ? {
+                    ...activeRange,
+                    startOffset: logicalActiveRange.startOffset,
+                    endOffset: logicalActiveRange.endOffset,
+                    collapsed: logicalActiveRange.collapsed,
+                    segmentId: logicalSegmentId,
+                }
+                : activeRange;
+            const { segmentId } = inputRange;
 
             const docDataModel = this._context.unit;
             const originBody = docDataModel.getSelfOrHeaderFooterModel(segmentId)?.getBody();
@@ -89,9 +102,9 @@ export class DocInputController extends Disposable implements IRenderModule {
             // Insert content's style should follow the text style of the current position.
             const defaultTextStyle = this._docMenuStyleService.getDefaultStyle();
             const cacheStyle = this._docMenuStyleService.getStyleCache();
-            const curCustomRange = getCustomRangeAtPosition(originBody?.customRanges ?? [], activeRange.endOffset, SHEET_EDITOR_UNITS.includes(unitId));
-            const curTextRun = getTextRunAtPosition(originBody, activeRange.endOffset, defaultTextStyle, cacheStyle, SHEET_EDITOR_UNITS.includes(unitId));
-            const curCustomDecorations = getCustomDecorationAtPosition(originBody?.customDecorations ?? [], activeRange.endOffset);
+            const curCustomRange = getCustomRangeAtPosition(originBody?.customRanges ?? [], inputRange.endOffset, SHEET_EDITOR_UNITS.includes(unitId));
+            const curTextRun = getTextRunAtPosition(originBody, inputRange.endOffset, defaultTextStyle, cacheStyle, SHEET_EDITOR_UNITS.includes(unitId));
+            const curCustomDecorations = getCustomDecorationAtPosition(originBody?.customDecorations ?? [], inputRange.endOffset);
 
             await this._commandService.executeCommand<IInsertTextCommandParams>(InsertTextCommand.id, {
                 unitId,
@@ -119,7 +132,7 @@ export class DocInputController extends Disposable implements IRenderModule {
                         endIndex: content.length - 1,
                     })),
                 },
-                range: activeRange,
+                range: inputRange,
                 segmentId,
             });
 

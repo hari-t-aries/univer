@@ -21,7 +21,7 @@ import type {
     ISuccinctDocRangeParam,
     ITextRangeWithStyle,
 } from '@univerjs/engine-render';
-import { ICommandService, IUniverInstanceService, RxDisposable, UniverInstanceType } from '@univerjs/core';
+import { DOC_RANGE_TYPE, ICommandService, IUniverInstanceService, RxDisposable, UniverInstanceType } from '@univerjs/core';
 import { NORMAL_TEXT_SELECTION_PLUGIN_STYLE } from '@univerjs/engine-render';
 import { BehaviorSubject, Subject, takeUntil } from 'rxjs';
 import { SetTextSelectionsOperation } from '../commands/operations/text-selection.operation';
@@ -48,6 +48,7 @@ export interface IRefreshSelectionParam extends IDocSelectionManagerSearchParam 
 export interface ITextSelectionManagerInsertParam extends IDocSelectionManagerSearchParam, IDocSelectionInnerParam {}
 
 type ITextSelectionInfo = Map<string, Map<string, IDocSelectionInnerParam>>;
+type IPendingDocSelectionInfo = Map<string, Map<string, IRefreshSelectionParam>>;
 
 /**
  * This service is for text selection.
@@ -56,6 +57,11 @@ export class DocSelectionManagerService extends RxDisposable {
     private _currentSelection: Nullable<IDocSelectionManagerSearchParam> = null;
 
     private readonly _textSelectionInfo: ITextSelectionInfo = new Map();
+    /**
+     * Logical selection requested by an editing mutation but not necessarily
+     * representable by the currently committed layout snapshot yet.
+     */
+    private readonly _pendingDocSelectionInfo: IPendingDocSelectionInfo = new Map();
 
     private readonly _textSelection$ = new Subject<ITextSelectionManagerInsertParam>();
     readonly textSelection$ = this._textSelection$.asObservable();
@@ -115,6 +121,10 @@ export class DocSelectionManagerService extends RxDisposable {
     getTextRanges(
         params: Nullable<IDocSelectionManagerSearchParam> = this._currentSelection
     ): Readonly<Nullable<ITextRangeWithStyle[]>> {
+        const pendingRanges = this._getPendingTextRanges(params);
+        if (pendingRanges != null) {
+            return pendingRanges;
+        }
         return this._getTextRanges(params)?.textRanges;
     }
 
@@ -146,6 +156,10 @@ export class DocSelectionManagerService extends RxDisposable {
     }
 
     getActiveTextRange(): Nullable<ITextRangeWithStyle> {
+        const pendingRanges = this._getPendingTextRanges(this._currentSelection);
+        if (pendingRanges != null) {
+            return pendingRanges.find((textRange) => textRange.isActive);
+        }
         const selectionInfo = this._getTextRanges(this._currentSelection);
         if (selectionInfo == null) {
             return;
@@ -187,6 +201,14 @@ export class DocSelectionManagerService extends RxDisposable {
         // Add new textRanges.
         const { unitId, subUnitId } = params;
 
+        this._setPendingDocRanges({
+            unitId,
+            subUnitId,
+            docRanges,
+            isEditing,
+            options,
+        });
+
         this._refreshSelection$.next({
             unitId,
             subUnitId,
@@ -209,6 +231,7 @@ export class DocSelectionManagerService extends RxDisposable {
 
         // Store the textSelectionInfo.
         this._replaceByParam(params);
+        this._deletePendingDocRanges(search);
 
         // Broadcast textSelection changes, this should be used within the application.
         this._textSelection$.next(params);
@@ -258,6 +281,15 @@ export class DocSelectionManagerService extends RxDisposable {
     }
 
     private _refresh(param: IDocSelectionManagerSearchParam): void {
+        const pendingSelection = this._getPendingDocRanges(param);
+        if (pendingSelection != null) {
+            this._refreshSelection$.next({
+                ...pendingSelection,
+                isEditing: false,
+            });
+            return;
+        }
+
         const allTextSelectionInfo = this._getTextRanges(param);
 
         if (allTextSelectionInfo == null) {
@@ -289,6 +321,48 @@ export class DocSelectionManagerService extends RxDisposable {
         const unitTextRange = this._textSelectionInfo.get(unitId)!;
 
         unitTextRange.set(subUnitId, { ...selectionInsertParam });
+    }
+
+    private _getPendingDocRanges(param: Nullable<IDocSelectionManagerSearchParam>) {
+        if (param == null) {
+            return;
+        }
+
+        return this._pendingDocSelectionInfo.get(param.unitId)?.get(param.subUnitId);
+    }
+
+    private _getPendingTextRanges(
+        param: Nullable<IDocSelectionManagerSearchParam>
+    ): ITextRangeWithStyle[] | undefined {
+        const pendingSelection = this._getPendingDocRanges(param);
+        if (pendingSelection == null) {
+            return;
+        }
+
+        const textRanges = pendingSelection.docRanges
+            .filter((range) => range.rangeType !== DOC_RANGE_TYPE.RECT)
+            .map((range, index, ranges): ITextRangeWithStyle => ({
+                ...range,
+                collapsed: range.startOffset === range.endOffset,
+                isActive: index === ranges.length - 1,
+            }));
+
+        return textRanges;
+    }
+
+    private _setPendingDocRanges(selection: IRefreshSelectionParam): void {
+        if (!this._pendingDocSelectionInfo.has(selection.unitId)) {
+            this._pendingDocSelectionInfo.set(selection.unitId, new Map());
+        }
+        this._pendingDocSelectionInfo.get(selection.unitId)!.set(selection.subUnitId, selection);
+    }
+
+    private _deletePendingDocRanges(param: IDocSelectionManagerSearchParam): void {
+        const unitSelections = this._pendingDocSelectionInfo.get(param.unitId);
+        unitSelections?.delete(param.subUnitId);
+        if (unitSelections?.size === 0) {
+            this._pendingDocSelectionInfo.delete(param.unitId);
+        }
     }
 
     private _addByParam(insertParam: ITextSelectionManagerInsertParam): void {
