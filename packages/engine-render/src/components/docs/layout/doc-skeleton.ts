@@ -280,16 +280,16 @@ function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkelet
                 parent: targetPage,
             };
             group.columns = sourceGroup.columns.map((sourceColumn) => {
+                const columnPage: IDocumentSkeletonPage = {
+                    ...sourceColumn.page,
+                    sections: [],
+                };
                 const column: IDocumentSkeletonColumnGroupColumn = {
                     ...sourceColumn,
                     parent: group,
-                    page: undefined as unknown as IDocumentSkeletonPage,
+                    page: columnPage,
                 };
-                column.page = {
-                    ...sourceColumn.page,
-                    sections: [],
-                    parent: column as unknown as IDocumentSkeletonRow,
-                };
+                columnPage.parent = column;
                 cloneFlowNodes(sourceColumn.page, column.page);
                 cloneEmbeddedStructures(sourceColumn.page, column.page);
                 return column;
