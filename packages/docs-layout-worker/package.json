@@ -1,6 +1,6 @@
 {
     "name": "@univerjs/docs-layout-worker",
-    "version": "1.0.0-alpha.8",
+    "version": "1.0.0-beta.0",
     "private": false,
     "description": "Dedicated Web Worker layout executor for Univer Docs.",
     "author": "DreamNum Co., Ltd. <developer@univer.ai>",
