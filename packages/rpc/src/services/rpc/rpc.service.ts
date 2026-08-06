@@ -381,6 +381,9 @@ export class ChannelServer extends RxDisposable implements IChannelServer {
     override dispose(): void {
         super.dispose();
 
+        for (const subscription of this._subscriptions.values()) {
+            subscription.unsubscribe();
+        }
         this._subscriptions.clear();
         this._channels.clear();
     }

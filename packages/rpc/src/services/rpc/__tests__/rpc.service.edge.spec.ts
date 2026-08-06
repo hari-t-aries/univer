@@ -273,6 +273,15 @@ describe('rpc.service edge cases', () => {
         protocol.emit({ type: UNSUBSCRIBE, seq: 30, channelName: 'stream', method: 'stream$' });
         expect(unsubscribed).toBe(true);
 
+        let disposedSubscription = false;
+        server.registerChannel('dispose-stream', {
+            call: async () => true,
+            subscribe: () => new Observable<string>(() => () => {
+                disposedSubscription = true;
+            }),
+        } as IChannel);
+        protocol.emit({ type: SUBSCRIBE, seq: 31, channelName: 'dispose-stream', method: 'stream$' });
         server.dispose();
+        expect(disposedSubscription).toBe(true);
     });
 });
