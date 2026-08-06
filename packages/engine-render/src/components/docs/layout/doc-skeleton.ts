@@ -21,6 +21,7 @@ import type {
     IDocumentSkeletonColumnGroup,
     IDocumentSkeletonColumnGroupColumn,
     IDocumentSkeletonDivide,
+    IDocumentSkeletonDrawing,
     IDocumentSkeletonGlyph,
     IDocumentSkeletonLine,
     IDocumentSkeletonPage,
@@ -31,6 +32,7 @@ import type {
 } from '../../../basics/i-document-skeleton-cached';
 import type { IDocsConfig, INodeInfo, INodePosition, INodeSearch, ISectionBreakConfig } from '../../../basics/interfaces';
 import type { IViewportInfo, Vector2 } from '../../../basics/vector2';
+import type { IDocsCustomBlockRenderViewport } from '../custom-block-render-viewport';
 import type { DocumentViewModel } from '../view-model/document-view-model';
 import type { ISlicedTableSkeletonBuildState, ITableSkeletonBuildState } from './block/table';
 import type { IDocumentLayoutGeometryPublication } from './document-layout-publication';
@@ -43,6 +45,7 @@ import {
     LineType,
     PageLayoutType,
 } from '../../../basics/i-document-skeleton-cached';
+import { getDocsCustomBlockRenderViewport } from '../custom-block-render-viewport';
 import { getDocumentCompatibilityPolicy } from '../document-compatibility';
 import { Liquid } from '../liquid';
 import { getDocsTableRenderViewport, hasDocsTableHorizontalViewport } from '../table-render-viewport';
@@ -91,6 +94,10 @@ function hasCompatiblePageGeometry(page: IDocumentSkeletonPage, config: ReturnTy
         page.marginRight === marginRight;
 }
 
+function isSameLayoutMetric(left: number, right: number): boolean {
+    return Math.abs(left - right) < 0.01;
+}
+
 function isTargetPageParity(pageNumber: number, sectionType: SectionType): boolean {
     return sectionType === SectionType.EVEN_PAGE ? pageNumber % 2 === 0 : pageNumber % 2 === 1;
 }
@@ -104,6 +111,11 @@ export enum DocumentSkeletonState {
 
 export type DocumentLayoutMode = 'paginated' | 'continuous';
 export type DocumentLayoutReason = 'initial' | 'edit';
+
+export interface IDocumentCustomBlockPresentationRefreshResult {
+    didRefresh: boolean;
+    requiresLayout: boolean;
+}
 
 export interface IDocumentLayoutInvalidation {
     /** First offset changed in the pre-mutation document. */
@@ -1380,6 +1392,76 @@ export class DocumentSkeleton extends Skeleton {
 
     getSkeletonData() {
         return this._skeletonData;
+    }
+
+    /**
+     * Refreshes Custom Block viewport-only metrics without rebuilding document flow.
+     * Pure presentation metrics are published as one batch. Flow metrics are only
+     * replaced for compatible drawings; incompatible drawings retain their stable
+     * flow geometry while callers schedule a normal layout generation.
+     */
+    refreshCustomBlockPresentationViewports(): IDocumentCustomBlockPresentationRefreshResult {
+        const skeletonData = this._skeletonData;
+        if (skeletonData == null) {
+            return { didRefresh: false, requiresLayout: false };
+        }
+
+        const unitId = this._docViewModel.getDataModel().getUnitId();
+        const updates: Array<{
+            drawing: IDocumentSkeletonDrawing;
+            flowCompatible: boolean;
+            viewport: IDocsCustomBlockRenderViewport;
+        }> = [];
+        let requiresLayout = false;
+
+        for (const page of skeletonData.pages) {
+            if (page.isLayoutPlaceholder) {
+                continue;
+            }
+
+            for (const drawing of page.skeDrawings.values()) {
+                if (drawing.customBlockRenderViewport == null) {
+                    continue;
+                }
+
+                const fallbackWidth = drawing.drawingOrigin.docTransform.size.width ?? drawing.width;
+                const fallbackHeight = drawing.drawingOrigin.docTransform.size.height ?? drawing.height;
+                const viewport = getDocsCustomBlockRenderViewport(unitId, drawing.drawingId, {
+                    blockLeft: drawing.aLeft,
+                    fallbackHeight,
+                    fallbackWidth,
+                    pageMarginLeft: page.marginLeft,
+                    pageMarginRight: page.marginRight,
+                    pageWidth: page.pageWidth,
+                });
+                if (viewport == null) {
+                    continue;
+                }
+                const flowCompatible = isSameLayoutMetric(viewport.width, drawing.width) &&
+                    isSameLayoutMetric(viewport.height, drawing.height);
+                requiresLayout ||= !flowCompatible;
+                updates.push({ drawing, flowCompatible, viewport });
+            }
+        }
+
+        for (const { drawing, flowCompatible, viewport } of updates) {
+            const currentViewport = drawing.customBlockRenderViewport;
+            drawing.customBlockRenderViewport = {
+                bleedLeft: viewport.bleedLeft,
+                bleedWidth: viewport.bleedWidth,
+                contentHeight: flowCompatible ? viewport.contentHeight : currentViewport?.contentHeight,
+                contentWidth: flowCompatible ? viewport.contentWidth : currentViewport?.contentWidth,
+                height: flowCompatible ? viewport.height : currentViewport?.height,
+                pageContentWidth: flowCompatible ? viewport.pageContentWidth : currentViewport?.pageContentWidth,
+                viewScale: viewport.viewScale,
+                viewportHeight: viewport.viewportHeight,
+            };
+        }
+        if (updates.length > 0) {
+            this._dirty$.next(true);
+        }
+
+        return { didRefresh: updates.length > 0, requiresLayout };
     }
 
     applyLayoutPublication(

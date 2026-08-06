@@ -266,6 +266,21 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         this._scheduleLayout(unitId, skeleton, { reason: 'edit', anchor, invalidation });
     }
 
+    refreshCustomBlockPresentation(unitId: string): boolean {
+        const skeleton = this._renderManagerService.getRenderUnitById(unitId)?.with(DocSkeletonManagerService)?.getSkeleton();
+        if (skeleton == null) {
+            return false;
+        }
+
+        const result = skeleton.refreshCustomBlockPresentationViewports();
+        if (result.didRefresh) {
+            this._context.mainComponent?.makeDirty(true);
+            this._context.components.get(DOCS_VIEW_KEY.BACKGROUND)?.makeDirty(true);
+        }
+
+        return !result.requiresLayout;
+    }
+
     private _scheduleLayout(
         unitId: string,
         skeleton: DocumentSkeleton,

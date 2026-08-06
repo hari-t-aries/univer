@@ -21,6 +21,7 @@ import {
     DataStreamTreeTokenType,
     DocumentDataModel,
     DocumentFlavor,
+    DrawingTypeEnum,
     LocaleService,
     ObjectRelativeFromH,
     ObjectRelativeFromV,
@@ -36,8 +37,13 @@ import {
     WrapTextType,
 } from '@univerjs/core';
 import { describe, expect, it, vi } from 'vitest';
-import { DocumentSkeletonPageType, GlyphType, PageLayoutType } from '../../../../basics/i-document-skeleton-cached';
+import {
+    DocumentSkeletonPageType,
+    GlyphType,
+    PageLayoutType,
+} from '../../../../basics/i-document-skeleton-cached';
 import { Vector2 } from '../../../../basics/vector2';
+import { setDocsCustomBlockRenderViewportProvider } from '../../custom-block-render-viewport';
 import { DocumentViewModel } from '../../view-model/document-view-model';
 import { DocumentSkeleton } from '../doc-skeleton';
 
@@ -171,6 +177,72 @@ function createPage(type: DocumentSkeletonPageType, st: number, tableId = '') {
 }
 
 describe('doc skeleton', () => {
+    it('publishes one presentation batch while preserving incompatible flow metrics', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const documentModel = createDocumentModelWithStyle('Presentation refresh\r', {});
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
+        skeleton.calculate();
+
+        const drawings = skeleton.getSkeletonData()?.pages[0].skeDrawings;
+        expect(drawings).toBeDefined();
+        const createDrawing = (drawingId: string) => ({
+            drawingId,
+            aLeft: 0,
+            aTop: 0,
+            width: 100,
+            height: 50,
+            angle: 0,
+            initialState: true,
+            drawingOrigin: {
+                drawingId,
+                drawingType: DrawingTypeEnum.DRAWING_BLOCK,
+                unitId: documentModel.getUnitId(),
+                subUnitId: documentModel.getUnitId(),
+                docTransform: {
+                    angle: 0,
+                    positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 0 },
+                    positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 0 },
+                    size: { width: 100, height: 50 },
+                },
+                layoutType: PositionedObjectLayoutType.INLINE,
+            },
+            columnLeft: 0,
+            isPageBreak: false,
+            lineTop: 0,
+            lineHeight: 50,
+            blockAnchorTop: 0,
+            customBlockRenderViewport: { contentHeight: 50, viewportHeight: 10, viewScale: 1 },
+        });
+        drawings?.set('stable', createDrawing('stable'));
+        drawings?.set('flow-change', createDrawing('flow-change'));
+
+        const unregister = setDocsCustomBlockRenderViewportProvider((_unitId, drawingId) => ({
+            width: drawingId === 'flow-change' ? 101 : 100,
+            height: 50,
+            contentHeight: 60,
+            viewScale: 0.5,
+            viewportHeight: 99,
+        }));
+        const result = skeleton.refreshCustomBlockPresentationViewports();
+
+        expect(result).toEqual({ didRefresh: true, requiresLayout: true });
+        expect(drawings?.get('stable')?.customBlockRenderViewport).toMatchObject({
+            contentHeight: 60,
+            viewScale: 0.5,
+            viewportHeight: 99,
+        });
+        expect(drawings?.get('flow-change')?.customBlockRenderViewport).toMatchObject({
+            contentHeight: 50,
+            viewScale: 0.5,
+            viewportHeight: 99,
+        });
+
+        unregister();
+        skeleton.dispose();
+        univer.dispose();
+    });
+
     it('uses empty paragraph glyphs as mouse hit-test targets', () => {
         const body = createPage(DocumentSkeletonPageType.BODY, 0);
         const emptyParagraphGlyph = {
