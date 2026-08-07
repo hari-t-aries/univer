@@ -18,6 +18,9 @@ import type enUS from './en-US';
 
 const locale: typeof enUS = {
     'docs-ui': {
+        layout: {
+            recovering: '正在復原文件排版…',
+        },
         toolbar: {
             undo: '撤銷',
             redo: '重做',

@@ -62,8 +62,10 @@ export type { IFindNodeRestrictions } from './components/docs/layout/doc-skeleto
 export type {
     DocumentLayoutMode,
     DocumentLayoutReason,
+    IDocumentLayoutApplyResult,
     IDocumentLayoutInvalidation,
     IDocumentLayoutProgress,
+    IDocumentLayoutProtectedPageRange,
 } from './components/docs/layout/document-layout-types';
 export {
     compareDocumentSkeletonNestedPagePathOrder,

@@ -14,38 +14,16 @@
  * limitations under the License.
  */
 
-import type {
-    IDocLayoutCancelRequest,
-    IDocLayoutCreateSessionRequest,
-    IDocLayoutDisposeMountRequest,
-    IDocLayoutDisposeSessionRequest,
-    IDocLayoutExecutor,
-    IDocLayoutStartRequest,
-    IDocLayoutStartResult,
-    IDocLayoutStepRequest,
-    IDocLayoutStepResult,
-} from '@univerjs/docs';
-import type { IMessageProtocol } from '@univerjs/rpc';
-import type {
-    IDocsLayoutWorkerCapabilities,
-    IDocsLayoutWorkerRuntime,
-} from './protocol';
 import { DependentOn, Disposable, Inject, Injector, Plugin } from '@univerjs/core';
-import {
-    DocLayoutExecutorService,
-    DocLayoutExecutorType,
-    UniverDocsPlugin,
-} from '@univerjs/docs';
+import { DocLayoutExecutorService, DocLayoutExecutorType, type IDocLayoutCancelRequest, type IDocLayoutCreateSessionRequest, type IDocLayoutDisposeMountRequest, type IDocLayoutDisposeSessionRequest, type IDocLayoutExecutor, type IDocLayoutStartRequest, type IDocLayoutStartResult, type IDocLayoutStepRequest, type IDocLayoutStepResult, UniverDocsPlugin } from '@univerjs/docs';
 import { FontCache } from '@univerjs/engine-render';
-import { ChannelService, toModule } from '@univerjs/rpc';
+import { ChannelService, type IMessageProtocol, toModule } from '@univerjs/rpc';
 import { Observable, shareReplay } from 'rxjs';
 import pkg from '../package.json';
-import {
-    DOCS_LAYOUT_WORKER_CHANNEL,
-    DOCS_LAYOUT_WORKER_PROTOCOL_VERSION,
-} from './protocol';
+import { DOCS_LAYOUT_WORKER_CHANNEL, DOCS_LAYOUT_WORKER_PROTOCOL_VERSION, type IDocsLayoutWorkerCapabilities, type IDocsLayoutWorkerRuntime } from './protocol';
 
 const FONT_METRICS_TOLERANCE = 1;
+const WORKER_REQUEST_TIMEOUT_MS = 15_000;
 
 export class DocsLayoutWorkerCapabilityError extends Error {
     constructor(message: string) {
@@ -73,17 +51,14 @@ export interface IUniverDocsLayoutWorkerConfig {
 
 export class DocsLayoutWorkerClientService extends Disposable implements IDocLayoutExecutor {
     readonly type = DocLayoutExecutorType.WORKER;
-    private readonly _channelService: ChannelService;
-    private readonly _runtime: IDocsLayoutWorkerRuntime;
-    private readonly _initialization: Promise<void>;
+    private _worker: Worker | null = null;
+    private _channelService: ChannelService | null = null;
+    private _runtime: IDocsLayoutWorkerRuntime | null = null;
+    private _initialization: Promise<void>;
 
-    constructor(worker: Worker) {
+    constructor(private readonly _workerFactory: () => Worker) {
         super();
-        this._channelService = new ChannelService(createDocsLayoutWorkerMessageProtocol(worker));
-        this._runtime = toModule<IDocsLayoutWorkerRuntime>(
-            this._channelService.requestChannel(DOCS_LAYOUT_WORKER_CHANNEL)
-        );
-        this._initialization = this._verifyCapabilities();
+        this._initialization = this._replaceRuntime();
     }
 
     initialize(): Promise<void> {
@@ -91,47 +66,94 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
     }
 
     getCapabilities(): Promise<IDocsLayoutWorkerCapabilities> {
-        return this._runtime.getCapabilities();
+        return this._getRuntime().getCapabilities();
+    }
+
+    async recover(): Promise<void> {
+        this._initialization = this._replaceRuntime();
+        await this._initialization;
     }
 
     async createSession(request: IDocLayoutCreateSessionRequest): Promise<void> {
         await this._initialization;
-        return this._runtime.createSession(request);
+        return this._withTimeout(this._getRuntime().createSession(request), 'create session');
     }
 
     async startLayout(request: IDocLayoutStartRequest): Promise<IDocLayoutStartResult> {
         await this._initialization;
-        return this._runtime.startLayout(request);
+        return this._withTimeout(this._getRuntime().startLayout(request), 'start layout');
     }
 
     async stepLayout(request: IDocLayoutStepRequest): Promise<IDocLayoutStepResult> {
         await this._initialization;
-        return this._runtime.stepLayout(request);
+        return this._withTimeout(this._getRuntime().stepLayout(request), 'step layout');
     }
 
     async publishBacklog(request: Omit<IDocLayoutStepRequest, 'budgetMs'>): Promise<IDocLayoutStepResult> {
         await this._initialization;
-        return this._runtime.publishBacklog(request);
+        return this._withTimeout(this._getRuntime().publishBacklog(request), 'publish layout backlog');
     }
 
     async cancelLayout(request: IDocLayoutCancelRequest): Promise<void> {
         await this._initialization;
-        return this._runtime.cancelLayout(request);
+        return this._withTimeout(this._getRuntime().cancelLayout(request), 'cancel layout');
     }
 
     async disposeLayoutMount(request: IDocLayoutDisposeMountRequest): Promise<void> {
         await this._initialization;
-        return this._runtime.disposeLayoutMount(request);
+        return this._withTimeout(this._getRuntime().disposeLayoutMount(request), 'dispose layout mount');
     }
 
     async disposeSession(request: IDocLayoutDisposeSessionRequest): Promise<void> {
         await this._initialization;
-        return this._runtime.disposeSession(request);
+        return this._withTimeout(this._getRuntime().disposeSession(request), 'dispose session');
     }
 
     override dispose(): void {
-        this._channelService.dispose();
+        this._disposeRuntime();
         super.dispose();
+    }
+
+    private async _replaceRuntime(): Promise<void> {
+        this._disposeRuntime();
+        const worker = this._workerFactory();
+        const channelService = new ChannelService(createDocsLayoutWorkerMessageProtocol(worker));
+        this._worker = worker;
+        this._channelService = channelService;
+        this._runtime = toModule<IDocsLayoutWorkerRuntime>(
+            channelService.requestChannel(DOCS_LAYOUT_WORKER_CHANNEL)
+        );
+        await this._withTimeout(this._verifyCapabilities(), 'verify capabilities');
+    }
+
+    private _disposeRuntime(): void {
+        this._channelService?.dispose();
+        this._channelService = null;
+        this._runtime = null;
+        this._worker?.terminate();
+        this._worker = null;
+    }
+
+    private _getRuntime(): IDocsLayoutWorkerRuntime {
+        if (this._runtime == null) {
+            throw new Error('Document layout Worker runtime is unavailable.');
+        }
+        return this._runtime;
+    }
+
+    private _withTimeout<T>(task: Promise<T>, operation: string): Promise<T> {
+        // TODO(@ai-review): Recalibrate the fatal timeout with telemetry from image-heavy and deeply nested table documents before making it configurable.
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
+        const timeout = new Promise<never>((_resolve, reject) => {
+            timeoutId = setTimeout(() => {
+                reject(new Error(`Document layout Worker timed out while attempting to ${operation}.`));
+            }, WORKER_REQUEST_TIMEOUT_MS);
+        });
+        return Promise.race([task, timeout]).finally(() => {
+            if (timeoutId != null) {
+                clearTimeout(timeoutId);
+            }
+        });
     }
 
     private async _verifyCapabilities(): Promise<void> {
@@ -172,8 +194,6 @@ export class UniverDocsLayoutWorkerPlugin extends Plugin {
     static override packageName = pkg.name;
     static override version = pkg.version;
 
-    private _worker: Worker | null = null;
-
     constructor(
         private readonly _config: IUniverDocsLayoutWorkerConfig,
         @Inject(Injector) override readonly _injector: Injector,
@@ -187,18 +207,10 @@ export class UniverDocsLayoutWorkerPlugin extends Plugin {
             throw new TypeError('[UniverDocsLayoutWorkerPlugin]: workerFactory is required.');
         }
 
-        const worker = this._config.workerFactory();
-        const client = new DocsLayoutWorkerClientService(worker);
-        this._worker = worker;
+        const client = new DocsLayoutWorkerClientService(this._config.workerFactory);
         this._injector.add([DocsLayoutWorkerClientService, { useValue: client }]);
         this.disposeWithMe(client);
         this.disposeWithMe(this._layoutExecutorService.register(client));
-    }
-
-    override dispose(): void {
-        super.dispose();
-        this._worker?.terminate();
-        this._worker = null;
     }
 }
 

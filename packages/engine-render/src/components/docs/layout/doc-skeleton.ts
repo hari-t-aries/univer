@@ -14,54 +14,31 @@
  * limitations under the License.
  */
 
-import type { ColumnSeparatorType, ISectionColumnProperties, LocaleService, Nullable } from '@univerjs/core';
-import type {
-    IDocumentSkeletonCached,
-    IDocumentSkeletonColumn,
-    IDocumentSkeletonColumnGroup,
-    IDocumentSkeletonColumnGroupColumn,
-    IDocumentSkeletonDivide,
-    IDocumentSkeletonDrawing,
-    IDocumentSkeletonGlyph,
-    IDocumentSkeletonLine,
-    IDocumentSkeletonPage,
-    IDocumentSkeletonRow,
-    IDocumentSkeletonSection,
-    IDocumentSkeletonTable,
-    ISkeletonResourceReference,
-} from '../../../basics/i-document-skeleton-cached';
+import { type ColumnSeparatorType, DataStreamTreeNodeType, DataStreamTreeTokenType, DocumentFlavor, type ISectionColumnProperties, type LocaleService, type Nullable, PRESET_LIST_TYPE, SectionType, Skeleton } from '@univerjs/core';
+import { DocumentSkeletonPageType, GlyphType, type IDocumentSkeletonCached, type IDocumentSkeletonColumn, type IDocumentSkeletonColumnGroup, type IDocumentSkeletonColumnGroupColumn, type IDocumentSkeletonDivide, type IDocumentSkeletonDrawing, type IDocumentSkeletonGlyph, type IDocumentSkeletonLine, type IDocumentSkeletonPage, type IDocumentSkeletonRow, type IDocumentSkeletonSection, type IDocumentSkeletonTable, type ISkeletonResourceReference, LineType, PageLayoutType } from '../../../basics/i-document-skeleton-cached';
 import type { IDocsConfig, INodeInfo, INodePosition, INodeSearch, ISectionBreakConfig } from '../../../basics/interfaces';
 import type { IViewportInfo, Vector2 } from '../../../basics/vector2';
-import type { IDocsCustomBlockRenderViewport } from '../custom-block-render-viewport';
-import type { DocumentViewModel } from '../view-model/document-view-model';
-import type { ISlicedTableSkeletonBuildState, ITableSkeletonBuildState } from './block/table';
+import { getDocsCustomBlockRenderViewport, type IDocsCustomBlockRenderViewport } from '../custom-block-render-viewport';
+import { DocumentEditArea, type DocumentViewModel } from '../view-model/document-view-model';
 import type { IDocumentLayoutGeometryPublication } from './document-layout-publication';
-import type { DocumentLayoutMode, DocumentLayoutReason, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from './document-layout-types';
-import type { IDocumentPaginationMetrics, ILayoutContext } from './tools';
-import { DataStreamTreeNodeType, DataStreamTreeTokenType, DocumentFlavor, PRESET_LIST_TYPE, SectionType, Skeleton } from '@univerjs/core';
+import type { DocumentLayoutMode, DocumentLayoutReason, IDocumentLayoutApplyResult, IDocumentLayoutInvalidation, IDocumentLayoutProgress, IDocumentLayoutProtectedPageRange } from './document-layout-types';
 import { Subject } from 'rxjs';
-import {
-    DocumentSkeletonPageType,
-    GlyphType,
-    LineType,
-    PageLayoutType,
-} from '../../../basics/i-document-skeleton-cached';
-import { getDocsCustomBlockRenderViewport } from '../custom-block-render-viewport';
 import { getDocumentCompatibilityPolicy } from '../document-compatibility';
 import { Liquid } from '../liquid';
 import { getDocsTableRenderViewport, hasDocsTableHorizontalViewport } from '../table-render-viewport';
-import { DocumentEditArea } from '../view-model/document-view-model';
 import { dealWithSection } from './block/section';
 import {
     cachePrecomputedSlicedTableSkeletons,
     cachePrecomputedTableSkeleton,
     getTableIdAndSliceIndex,
+    type ISlicedTableSkeletonBuildState,
+    type ITableSkeletonBuildState,
     startTableSkeletonBuild,
     startTableSkeletonsBuild,
     stepTableSkeletonBuild,
     stepTableSkeletonsBuild,
 } from './block/table';
-import { applyDocumentSkeletonContinuousBlock, hydrateDocumentSkeletonPage } from './document-layout-page-patch';
+import { applyDocumentSkeletonContinuousBlock, hydrateDocumentSkeletonPage, serializeDocumentSkeletonPage } from './document-layout-page-patch';
 import { Hyphen } from './hyphenation/hyphen';
 import { LanguageDetector } from './hyphenation/language-detector';
 import { createSkeletonPage } from './model/page';
@@ -71,6 +48,9 @@ import {
     getLastPage,
     getNullSkeleton,
     getPageFromPath,
+    type IDocumentPaginationMetrics,
+    type ILayoutContext,
+
     prepareSectionBreakConfig,
     resetContext,
     setPageParent,
@@ -168,6 +148,32 @@ interface IIncrementalParagraphCheckpoint {
 
 function getLayoutNow(): number {
     return typeof performance === 'undefined' ? Date.now() : performance.now();
+}
+
+function mapCurrentOffsetToPrevious(
+    offset: number,
+    invalidation: IDocumentLayoutInvalidation | undefined
+): number {
+    if (invalidation == null || offset < invalidation.oldStart) {
+        return offset;
+    }
+    if (offset < invalidation.newEnd) {
+        return invalidation.oldStart;
+    }
+    return offset - (invalidation.newEnd - invalidation.oldEnd);
+}
+
+function mapPreviousOffsetToCurrent(
+    offset: number,
+    invalidation: IDocumentLayoutInvalidation | undefined
+): number {
+    if (invalidation == null || offset < invalidation.oldStart) {
+        return offset;
+    }
+    if (offset < invalidation.oldEnd) {
+        return invalidation.newEnd;
+    }
+    return offset + (invalidation.newEnd - invalidation.oldEnd);
 }
 
 function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
@@ -644,6 +650,15 @@ export class DocumentSkeleton extends Skeleton {
 
     private _externalLayoutProgress: Nullable<IDocumentLayoutProgress> = null;
 
+    private _externalProtectedPages: Nullable<{
+        range: IDocumentLayoutProtectedPageRange;
+        pages: Map<number, {
+            page: IDocumentSkeletonPage;
+            serialized: string;
+        }>;
+        pendingReplacements: Map<number, IDocumentSkeletonPage>;
+    }> = null;
+
     constructor(
         private _docViewModel: DocumentViewModel,
         localeService: LocaleService
@@ -663,6 +678,7 @@ export class DocumentSkeleton extends Skeleton {
         this._lastCompleteSkeletonData = null;
         this._pendingInvalidationAnchor = null;
         this._externalLayoutProgress = null;
+        this._externalProtectedPages = null;
         this._findLiquid = null as unknown as Liquid;
         this._docViewModel.dispose();
         this._initialWidth = 0;
@@ -694,12 +710,15 @@ export class DocumentSkeleton extends Skeleton {
     startIncrementalLayout(options?: {
         reason?: DocumentLayoutReason;
         anchor?: number;
+        priorityAnchor?: number;
         invalidation?: IDocumentLayoutInvalidation;
         bounds?: IViewportInfo;
         reuseUnaffectedTail?: boolean;
+        preserveInteractionWindow?: boolean;
     }): number {
         this.cancelIncrementalLayout();
         this._externalLayoutProgress = null;
+        this._externalProtectedPages = null;
 
         const generation = ++this._layoutGeneration;
         const reason = options?.reason ?? (options?.anchor == null ? 'initial' : 'edit');
@@ -708,29 +727,47 @@ export class DocumentSkeleton extends Skeleton {
         const mode: DocumentLayoutMode = dataModel.documentStyle.documentFlavor === DocumentFlavor.MODERN
             ? 'continuous'
             : 'paginated';
-        const priorityAnchor = options?.anchor;
+        const priorityAnchor = options?.priorityAnchor ?? options?.anchor;
         const hasPublishedCheckpoint = this._skeletonData != null || this._lastCompleteSkeletonData != null;
         const previousSkeleton = this._lastCompleteSkeletonData ?? this._skeletonData;
         const invalidation = options?.invalidation;
-        const invalidationAnchor = priorityAnchor == null
+        const layoutAnchor = options?.anchor;
+        const invalidationAnchor = layoutAnchor == null
             ? this._pendingInvalidationAnchor ?? undefined
-            : Math.min(priorityAnchor, this._pendingInvalidationAnchor ?? priorityAnchor);
+            : Math.min(layoutAnchor, this._pendingInvalidationAnchor ?? layoutAnchor);
         // A cancelled typing generation leaves the last complete skeleton in the
         // coordinate space that existed before the first uncommitted edit. Map the
         // replacement physical page from that stable dirty anchor, not from the
         // latest logical caret, which may already have crossed the stale page end.
-        const priorityPageAnchor = invalidationAnchor ?? priorityAnchor;
+        const mutationDelta = invalidation == null ? 0 : invalidation.newEnd - invalidation.oldEnd;
+        let priorityPageAnchor = priorityAnchor;
+        if (priorityPageAnchor != null && invalidation != null) {
+            if (priorityPageAnchor >= invalidation.newEnd) {
+                priorityPageAnchor -= mutationDelta;
+            } else if (priorityPageAnchor >= invalidation.oldStart) {
+                priorityPageAnchor = invalidation.oldStart;
+            }
+        }
+        priorityPageAnchor ??= invalidationAnchor;
         const priorityPageIndex = priorityPageAnchor == null || previousSkeleton == null
             ? -1
             : this._findBodyPageIndex(previousSkeleton.pages, priorityPageAnchor);
         const previousPriorityPageEnd = priorityPageIndex < 0
             ? null
             : previousSkeleton?.pages[priorityPageIndex]?.ed ?? null;
-        const mutationDelta = invalidation == null ? 0 : invalidation.newEnd - invalidation.oldEnd;
         const priorityPageEnd = previousPriorityPageEnd == null
             ? null
-            : previousPriorityPageEnd + mutationDelta;
-        const incrementalStart = this._prepareIncrementalLayoutStart(invalidationAnchor, mode);
+            : previousPriorityPageEnd + (
+                invalidation != null && invalidation.oldStart <= previousPriorityPageEnd
+                    ? mutationDelta
+                    : 0
+            );
+        const incrementalStart = this._prepareIncrementalLayoutStart(
+            invalidationAnchor,
+            mode,
+            invalidation,
+            options?.preserveInteractionWindow === true
+        );
         // The first-open anchor only prioritizes the initial viewport; it does not
         // represent mutated content. Carry invalidation across generations only
         // after a publishable checkpoint already exists.
@@ -776,7 +813,12 @@ export class DocumentSkeleton extends Skeleton {
         return generation;
     }
 
-    private _prepareIncrementalLayoutStart(anchor: number | undefined, mode: DocumentLayoutMode): {
+    private _prepareIncrementalLayoutStart(
+        anchor: number | undefined,
+        mode: DocumentLayoutMode,
+        invalidation?: IDocumentLayoutInvalidation,
+        preserveInteractionWindow = false
+    ): {
         ctx: ILayoutContext;
         sectionIndex: number;
         paragraphIndex: number;
@@ -830,10 +872,11 @@ export class DocumentSkeleton extends Skeleton {
             };
         }
 
-        const anchorPageIndex = this._findBodyPageIndex(previousSkeleton.pages, anchor);
+        const previousAnchor = mapCurrentOffsetToPrevious(anchor, invalidation);
+        const anchorPageIndex = this._findBodyPageIndex(previousSkeleton.pages, previousAnchor);
         const hasEarlierOverlappingRange = anchorPageIndex > 0 && previousSkeleton.pages
             .slice(0, anchorPageIndex)
-            .some((page) => anchor >= page.st && anchor <= page.ed);
+            .some((page) => previousAnchor >= page.st && previousAnchor <= page.ed);
         const anchorBlockOwnsTable = blocks[anchorBlockIndex].block.children.some(
             (child) => child.nodeType === DataStreamTreeNodeType.TABLE &&
                 anchor >= child.startIndex &&
@@ -853,7 +896,7 @@ export class DocumentSkeleton extends Skeleton {
         let startBlockIndex = anchorBlockIndex;
         let startPageIndex = this._findBodyPageIndex(
             previousSkeleton.pages,
-            getBlockFlowStart(blocks[startBlockIndex].block)
+            mapCurrentOffsetToPrevious(getBlockFlowStart(blocks[startBlockIndex].block), invalidation)
         );
         if (startPageIndex <= 0) {
             return {
@@ -871,7 +914,8 @@ export class DocumentSkeleton extends Skeleton {
         // retained prefix and recomputed suffix meet only at a stable block boundary.
         while (startPageIndex > 0) {
             const pageStart = getFirstBodyFlowCharIndex(previousSkeleton.pages[startPageIndex]);
-            const firstPageBlockIndex = blocks.findIndex(({ block }) => blockContainsOffset(block, pageStart));
+            const currentPageStart = mapPreviousOffsetToCurrent(pageStart, invalidation);
+            const firstPageBlockIndex = blocks.findIndex(({ block }) => blockContainsOffset(block, currentPageStart));
             if (firstPageBlockIndex < 0 || firstPageBlockIndex >= startBlockIndex) {
                 break;
             }
@@ -879,7 +923,7 @@ export class DocumentSkeleton extends Skeleton {
             startBlockIndex = firstPageBlockIndex;
             const earlierPageIndex = this._findBodyPageIndex(
                 previousSkeleton.pages,
-                getBlockFlowStart(blocks[startBlockIndex].block)
+                mapCurrentOffsetToPrevious(getBlockFlowStart(blocks[startBlockIndex].block), invalidation)
             );
             if (earlierPageIndex < 0 || earlierPageIndex >= startPageIndex) {
                 break;
@@ -924,7 +968,19 @@ export class DocumentSkeleton extends Skeleton {
             ctx.skeletonResourceReference,
             checkpointStart
         );
-        ctx.skeleton.pages.push(...previousSkeleton.pages.slice(0, startPageIndex));
+        // TODO(@ai-review): Extend the interaction-island offset projection when one mutation carries multiple disjoint body edits; those mutations intentionally fall back to canonical recovery today.
+        const retainedPages = previousSkeleton.pages.slice(0, startPageIndex).map((page) => {
+            if (!preserveInteractionWindow || invalidation == null || page.ed < invalidation.oldStart) {
+                return page;
+            }
+            if (page.st < invalidation.oldEnd) {
+                return clonePageLayoutPlaceholderForPublish(page);
+            }
+            const retainedPage = clonePageFlowForPublish(page);
+            shiftPageCharacterOffsets(retainedPage, invalidation.newEnd - invalidation.oldEnd);
+            return retainedPage;
+        });
+        ctx.skeleton.pages.push(...retainedPages);
         ctx.skeleton.pages.push(createSkeletonPage(
             ctx,
             sectionBreakConfig,
@@ -1336,9 +1392,40 @@ export class DocumentSkeleton extends Skeleton {
      * Logical selection may advance immediately, while the renderer continues to
      * draw the last committed caret until the executor publishes the anchor page.
      */
-    beginExternalLayout(options: { reason: DocumentLayoutReason }): void {
+    beginExternalLayout(options: {
+        reason: DocumentLayoutReason;
+        protectedPageRange?: IDocumentLayoutProtectedPageRange;
+    }): void {
         this.cancelIncrementalLayout();
         const pages = this._skeletonData?.pages ?? [];
+        const protectedPageRange = options.protectedPageRange;
+        if (protectedPageRange == null) {
+            this._externalProtectedPages = null;
+        } else {
+            const protectedPages = new Map<number, {
+                page: IDocumentSkeletonPage;
+                serialized: string;
+            }>();
+            for (
+                let pageIndex = protectedPageRange.startPageIndex;
+                pageIndex <= protectedPageRange.endPageIndex;
+                pageIndex++
+            ) {
+                const page = pages[pageIndex];
+                if (page == null || page.isLayoutPlaceholder) {
+                    continue;
+                }
+                protectedPages.set(pageIndex, {
+                    page,
+                    serialized: JSON.stringify(serializeDocumentSkeletonPage(page)),
+                });
+            }
+            this._externalProtectedPages = {
+                range: protectedPageRange,
+                pages: protectedPages,
+                pendingReplacements: new Map(),
+            };
+        }
         const dataModel = this.getViewModel().getDataModel();
         const mode: DocumentLayoutMode = dataModel.documentStyle.documentFlavor === DocumentFlavor.MODERN
             ? 'continuous'
@@ -1374,6 +1461,7 @@ export class DocumentSkeleton extends Skeleton {
 
     cancelExternalLayout(): void {
         this._externalLayoutProgress = null;
+        this._externalProtectedPages = null;
     }
 
     /**
@@ -1461,7 +1549,7 @@ export class DocumentSkeleton extends Skeleton {
     applyLayoutPublication(
         publication: IDocumentLayoutGeometryPublication,
         progress: IDocumentLayoutProgress
-    ): void {
+    ): IDocumentLayoutApplyResult {
         const skeletonData: IDocumentSkeletonCached = this._skeletonData ?? {
             pages: [],
             left: publication.left,
@@ -1505,10 +1593,24 @@ export class DocumentSkeleton extends Skeleton {
             applyDocumentSkeletonContinuousBlock(skeletonData, publication.block);
         } else {
             for (const pagePublication of publication.pages) {
-                skeletonData.pages[pagePublication.pageIndex] = hydrateDocumentSkeletonPage(
+                const hydratedPage = hydrateDocumentSkeletonPage(
                     pagePublication.page,
                     skeletonData
                 );
+                const protectedPage = this._externalProtectedPages?.pages.get(pagePublication.pageIndex);
+                // TODO(@ai-review): Verify that exact serialized overlap is the right calibration boundary for tables, drawings, and multi-column pages before allowing a Worker page to replace an active interaction page.
+                if (
+                    protectedPage != null &&
+                    protectedPage.serialized === JSON.stringify(pagePublication.page)
+                ) {
+                    skeletonData.pages[pagePublication.pageIndex] = protectedPage.page;
+                    this._externalProtectedPages?.pendingReplacements.delete(pagePublication.pageIndex);
+                } else if (protectedPage != null) {
+                    this._externalProtectedPages?.pendingReplacements.set(pagePublication.pageIndex, hydratedPage);
+                    skeletonData.pages[pagePublication.pageIndex] = protectedPage.page;
+                } else {
+                    skeletonData.pages[pagePublication.pageIndex] = hydratedPage;
+                }
             }
         }
         if (publication.kind === 'page' && progress.didPublishAnchor && !progress.complete) {
@@ -1518,6 +1620,14 @@ export class DocumentSkeleton extends Skeleton {
                 if (currentPage == null || currentPage.isLayoutPlaceholder) {
                     continue;
                 }
+                const protectedRange = this._externalProtectedPages?.range;
+                if (
+                    protectedRange != null &&
+                    pageIndex >= protectedRange.startPageIndex &&
+                    pageIndex <= protectedRange.endPageIndex
+                ) {
+                    continue;
+                }
 
                 const placeholderPage = clonePageLayoutPlaceholderForPublish(currentPage);
                 skeletonData.pages[pageIndex] = placeholderPage;
@@ -1525,16 +1635,25 @@ export class DocumentSkeleton extends Skeleton {
             }
             setPageParent(placeholderPages, skeletonData);
         }
-        if (progress.complete) {
+        const requiresRecovery = progress.complete &&
+            (this._externalProtectedPages?.pendingReplacements.size ?? 0) > 0;
+        if (progress.complete && !requiresRecovery) {
             skeletonData.pages.length = progress.pageCount;
             this._lastCompleteSkeletonData = skeletonData;
             this._pendingInvalidationAnchor = null;
+            this._externalProtectedPages = null;
+        }
+        if (requiresRecovery) {
+            for (const [pageIndex, protectedPage] of this._externalProtectedPages?.pages ?? []) {
+                skeletonData.pages[pageIndex] = protectedPage.page;
+            }
         }
 
         this._skeletonData = skeletonData;
         this._externalLayoutProgress = progress.complete ? null : progress;
         this._dirty$.next(true);
         this._layoutProgress$.next(progress);
+        return { requiresRecovery };
     }
 
     /**

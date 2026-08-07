@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-import type { Dependency, DocumentDataModel } from '@univerjs/core';
-import type { IUniverDocsUIConfig } from './config/config';
 import {
+    type Dependency,
     DependentOn,
+    type DocumentDataModel,
     ICommandService,
     IConfigService,
     Inject,
@@ -145,7 +145,7 @@ import { DocSectionSettingPanelOperation } from './commands/operations/doc-secti
 import { InsertDocumentColumnBreakOperation, InsertDocumentSectionBreakOperation } from './commands/operations/insert-break.operation';
 import { DocOpenPageSettingCommand } from './commands/operations/open-page-setting.operation';
 import { SetDocZoomRatioOperation } from './commands/operations/set-doc-zoom-ratio.operation';
-import { defaultPluginConfig, DOCS_UI_PLUGIN_CONFIG_KEY } from './config/config';
+import { defaultPluginConfig, DOCS_UI_PLUGIN_CONFIG_KEY, type IUniverDocsUIConfig } from './config/config';
 import { ComponentsController } from './controllers/components.controller';
 import { DocAutoFormatController } from './controllers/doc-auto-format.controller';
 import { DocHeaderFooterController } from './controllers/doc-header-footer.controller';
@@ -160,6 +160,7 @@ import { DocContextMenuRenderController } from './controllers/render-controllers
 import { DocEditorBridgeController } from './controllers/render-controllers/doc-editor-bridge.controller';
 import { DocIMEInputController } from './controllers/render-controllers/doc-ime-input.controller';
 import { DocInputController } from './controllers/render-controllers/doc-input.controller';
+import { DocLayoutRecoveryRenderController } from './controllers/render-controllers/doc-layout-recovery.render-controller';
 import {
     DocParagraphPlaceholderRenderController,
 } from './controllers/render-controllers/doc-paragraph-placeholder.render-controller';
@@ -504,6 +505,7 @@ export class UniverDocsUIPlugin extends Plugin {
             [DocClipboardController],
             [DocInputController],
             [DocIMEInputController],
+            [DocLayoutRecoveryRenderController],
             [DocEditorBridgeController],
         ] as Dependency[]).forEach((m) => {
             this._renderManagerSrv.registerRenderModule(UniverInstanceType.UNIVER_DOC, m);

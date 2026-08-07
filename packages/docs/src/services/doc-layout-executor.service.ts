@@ -14,38 +14,28 @@
  * limitations under the License.
  */
 
-import type {
-    DocumentDataModel,
-    IDisposable,
-    IDocumentData,
-    ILanguagePack,
-    JSONXActions,
-    LocaleType,
-    Nullable,
-} from '@univerjs/core';
-import type {
-    IDocsCustomBlockRenderViewport,
-    IDocumentLayoutSessionStartOptions,
-    IDocumentLayoutStepResult,
-} from '@univerjs/engine-render';
-import type { IRichTextEditingMutationParams } from '../commands/mutations/core-editing.mutation';
 import {
     Disposable,
+    type DocumentDataModel,
     DocumentFlavor,
     ICommandService,
+    type IDisposable,
+    type IDocumentData,
+    type ILanguagePack,
     ILogService,
     Inject,
     isInternalEditorID,
     IUniverInstanceService,
+    type JSONXActions,
     LocaleService,
+    type LocaleType,
+    type Nullable,
     toDisposable,
     UniverInstanceType,
 } from '@univerjs/core';
-import {
-    getDocsCustomBlockRenderViewport,
-} from '@univerjs/engine-render';
+import { getDocsCustomBlockRenderViewport, type IDocsCustomBlockRenderViewport, type IDocumentLayoutSessionStartOptions, type IDocumentLayoutStepResult } from '@univerjs/engine-render';
 import { BehaviorSubject } from 'rxjs';
-import { RichTextEditingMutation } from '../commands/mutations/core-editing.mutation';
+import { type IRichTextEditingMutationParams, RichTextEditingMutation } from '../commands/mutations/core-editing.mutation';
 
 export enum DocLayoutExecutorType {
     MAIN_THREAD = 'main-thread',
@@ -63,6 +53,7 @@ export enum DocLayoutExecutorState {
     UNREGISTERED = 'unregistered',
     INITIALIZING = 'initializing',
     ACTIVE = 'active',
+    RECOVERING = 'recovering',
     FAILED = 'failed',
 }
 
@@ -70,6 +61,7 @@ export interface IDocLayoutExecutorStatus {
     state: DocLayoutExecutorState;
     executor: DocLayoutExecutorType | null;
     diagnostic: string | null;
+    recoveryUnitId: string | null;
 }
 
 export interface IDocLayoutCreateSessionRequest {
@@ -107,6 +99,7 @@ export interface IDocLayoutStartRequest extends IDocLayoutMountIdentity {
     mutations: IDocLayoutMutationProjection[];
     reason: 'initial' | 'edit';
     anchor?: number;
+    priorityAnchor?: number;
     invalidation?: IDocumentLayoutSessionStartOptions['invalidation'];
     customBlockViewports: Record<string, IDocsCustomBlockRenderViewport>;
     budgetMs: number;
@@ -137,6 +130,7 @@ export interface IDocLayoutStepResult extends IDocumentLayoutStepResult, IDocLay
 export interface IDocLayoutExecutor {
     readonly type: DocLayoutExecutorType;
     initialize(): Promise<void>;
+    recover(): Promise<void>;
     createSession(request: IDocLayoutCreateSessionRequest): Promise<void>;
     startLayout(request: IDocLayoutStartRequest): Promise<IDocLayoutStartResult>;
     stepLayout(request: IDocLayoutStepRequest): Promise<IDocLayoutStepResult>;
@@ -196,17 +190,20 @@ function collectCustomBlockViewports(dataModel: DocumentDataModel): Record<strin
 export interface IDocLayoutStartOptions {
     reason: 'initial' | 'edit';
     anchor?: number;
+    priorityAnchor?: number;
     invalidation?: IDocumentLayoutSessionStartOptions['invalidation'];
 }
 
 export class DocLayoutExecutorService extends Disposable {
     private _executor: Nullable<IDocLayoutExecutor> = null;
+    private _recoveryFailure: { diagnostic: string; unitId: string } | null = null;
     private _sessionEpoch = 0;
     private readonly _sessions = new Map<string, IDocLayoutManagedSession>();
     private readonly _executorStatus$ = new BehaviorSubject<IDocLayoutExecutorStatus>({
         state: DocLayoutExecutorState.UNREGISTERED,
         executor: null,
         diagnostic: null,
+        recoveryUnitId: null,
     });
 
     readonly executorStatus$ = this._executorStatus$.asObservable();
@@ -259,10 +256,12 @@ export class DocLayoutExecutorService extends Disposable {
         }
 
         this._executor = executor;
+        this._recoveryFailure = null;
         this._executorStatus$.next({
             state: DocLayoutExecutorState.INITIALIZING,
             executor: executor.type,
             diagnostic: null,
+            recoveryUnitId: null,
         });
         executor.initialize().then(() => {
             if (this._executor === executor) {
@@ -270,6 +269,7 @@ export class DocLayoutExecutorService extends Disposable {
                     state: DocLayoutExecutorState.ACTIVE,
                     executor: executor.type,
                     diagnostic: null,
+                    recoveryUnitId: null,
                 });
             }
         }).catch((error: unknown) => {
@@ -283,6 +283,7 @@ export class DocLayoutExecutorService extends Disposable {
                 state: DocLayoutExecutorState.FAILED,
                 executor: executor.type,
                 diagnostic,
+                recoveryUnitId: null,
             });
             this._logService.error('[DocLayoutExecutorService]: document layout executor initialization failed.', error);
         });
@@ -298,6 +299,7 @@ export class DocLayoutExecutorService extends Disposable {
                     state: DocLayoutExecutorState.UNREGISTERED,
                     executor: null,
                     diagnostic: null,
+                    recoveryUnitId: null,
                 });
             }
         });
@@ -309,6 +311,52 @@ export class DocLayoutExecutorService extends Disposable {
 
     getExecutorStatus(): IDocLayoutExecutorStatus {
         return this._executorStatus$.value;
+    }
+
+    async recoverExecutor(unitId: string, diagnostic: string): Promise<void> {
+        const executor = this._requireExecutor();
+        this._executorStatus$.next({
+            state: DocLayoutExecutorState.RECOVERING,
+            executor: executor.type,
+            diagnostic,
+            recoveryUnitId: unitId,
+        });
+        for (const session of this._sessions.values()) {
+            session.disposed = true;
+        }
+        this._sessions.clear();
+
+        try {
+            await executor.recover();
+        } catch (error) {
+            const recoveryDiagnostic = error instanceof Error ? error.message : String(error);
+            this._executor = null;
+            this._recoveryFailure = { diagnostic: recoveryDiagnostic, unitId };
+            this._executorStatus$.next({
+                state: DocLayoutExecutorState.RECOVERING,
+                executor: executor.type,
+                diagnostic: recoveryDiagnostic,
+                recoveryUnitId: unitId,
+            });
+            throw error;
+        }
+    }
+
+    completeRecovery(unitId: string): void {
+        const status = this._executorStatus$.value;
+        if (status.state !== DocLayoutExecutorState.RECOVERING || status.recoveryUnitId !== unitId) {
+            return;
+        }
+        const recoveryFailure = this._recoveryFailure?.unitId === unitId
+            ? this._recoveryFailure
+            : null;
+        this._recoveryFailure = null;
+        this._executorStatus$.next({
+            state: recoveryFailure == null ? DocLayoutExecutorState.ACTIVE : DocLayoutExecutorState.FAILED,
+            executor: status.executor,
+            diagnostic: recoveryFailure?.diagnostic ?? null,
+            recoveryUnitId: null,
+        });
     }
 
     async startLayout(
@@ -379,6 +427,7 @@ export class DocLayoutExecutorService extends Disposable {
         }
         this._sessions.clear();
         this._executor = null;
+        this._recoveryFailure = null;
         this._executorStatus$.complete();
         super.dispose();
     }

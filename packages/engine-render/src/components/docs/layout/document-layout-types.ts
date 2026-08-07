@@ -26,6 +26,15 @@ export interface IDocumentLayoutInvalidation {
     newEnd: number;
 }
 
+export interface IDocumentLayoutProtectedPageRange {
+    startPageIndex: number;
+    endPageIndex: number;
+}
+
+export interface IDocumentLayoutApplyResult {
+    requiresRecovery: boolean;
+}
+
 export interface IDocumentLayoutProgress {
     generation: number;
     publicationRevision: number;

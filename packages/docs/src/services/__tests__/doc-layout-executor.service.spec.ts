@@ -14,18 +14,11 @@
  * limitations under the License.
  */
 
-import type {
-    DocumentDataModel,
-    IDocumentData,
-} from '@univerjs/core';
-import type {
-    IDocLayoutExecutor,
-    IDocLayoutMountIdentity,
-    IDocLayoutStartResult,
-} from '../doc-layout-executor.service';
 import {
+    type DocumentDataModel,
     DocumentFlavor,
     ICommandService,
+    type IDocumentData,
     IUniverInstanceService,
     JSONX,
     LifecycleService,
@@ -50,6 +43,9 @@ import {
     DocLayoutExecutorService,
     DocLayoutExecutorState,
     DocLayoutExecutorType,
+    type IDocLayoutExecutor,
+    type IDocLayoutMountIdentity,
+    type IDocLayoutStartResult,
     DocLayoutSessionStatus,
 } from '../doc-layout-executor.service';
 
@@ -120,6 +116,7 @@ function createExecutor(): IDocLayoutExecutor {
     return {
         type: DocLayoutExecutorType.WORKER,
         initialize: vi.fn(async () => {}),
+        recover: vi.fn(async () => {}),
         createSession: vi.fn(async () => {}),
         startLayout: vi.fn(async (request) =>
             createStartResult(request.modelRevision, request.metricsRevision, getRequestIdentity(request))),
@@ -159,6 +156,7 @@ describe('DocLayoutExecutorService', () => {
             state: DocLayoutExecutorState.ACTIVE,
             executor: DocLayoutExecutorType.WORKER,
             diagnostic: null,
+            recoveryUnitId: null,
         }));
 
         univer.createUnit<IDocumentData, DocumentDataModel>(
@@ -230,6 +228,35 @@ describe('DocLayoutExecutorService', () => {
             state: DocLayoutExecutorState.FAILED,
             executor: DocLayoutExecutorType.WORKER,
             diagnostic: 'font metrics mismatch',
+            recoveryUnitId: null,
+        });
+    });
+
+    it('keeps the affected document in recovery until a canonical layout completes', async () => {
+        const service = univer.__getInjector().get(DocLayoutExecutorService);
+        const executor = createExecutor();
+        service.register(executor);
+        await vi.waitFor(() => expect(service.getExecutorStatus().state).toBe(DocLayoutExecutorState.ACTIVE));
+
+        await service.recoverExecutor('doc-1', 'layout convergence failed');
+
+        expect(executor.recover).toHaveBeenCalledTimes(1);
+        expect(service.getExecutorStatus()).toEqual({
+            state: DocLayoutExecutorState.RECOVERING,
+            executor: DocLayoutExecutorType.WORKER,
+            diagnostic: 'layout convergence failed',
+            recoveryUnitId: 'doc-1',
+        });
+
+        service.completeRecovery('another-doc');
+        expect(service.getExecutorStatus().state).toBe(DocLayoutExecutorState.RECOVERING);
+
+        service.completeRecovery('doc-1');
+        expect(service.getExecutorStatus()).toEqual({
+            state: DocLayoutExecutorState.ACTIVE,
+            executor: DocLayoutExecutorType.WORKER,
+            diagnostic: null,
+            recoveryUnitId: null,
         });
     });
 

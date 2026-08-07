@@ -18,6 +18,9 @@ import type enUS from './en-US';
 
 const locale: typeof enUS = {
     'docs-ui': {
+        layout: {
+            recovering: 'Восстановление макета документа…',
+        },
         toolbar: {
             undo: 'Отменить',
             redo: 'Повторить',

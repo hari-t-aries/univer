@@ -14,12 +14,12 @@
  * limitations under the License.
  */
 
-import type { IDocLayoutMountIdentity, IDocLayoutStartResult } from '@univerjs/docs';
+// @vitest-environment jsdom
+
 import type { IDocumentLayoutProgress } from '@univerjs/engine-render';
-import type { DocumentLayoutSchedulingSkeleton } from '../doc-layout-coordinator.service';
-import { DocLayoutSessionStatus } from '@univerjs/docs';
+import { DocLayoutSessionStatus, type IDocLayoutMountIdentity, type IDocLayoutStartResult } from '@univerjs/docs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DocLayoutCoordinatorService } from '../doc-layout-coordinator.service';
+import { DocLayoutCoordinatorService, type DocumentLayoutSchedulingSkeleton } from '../doc-layout-coordinator.service';
 
 function createProgress(overrides: Partial<IDocumentLayoutProgress>): IDocumentLayoutProgress {
     return {
@@ -82,6 +82,59 @@ describe('DocLayoutCoordinatorService', () => {
         expect(skeleton.stepIncrementalLayout).toHaveBeenCalledTimes(3);
         expect(onProgress).toHaveBeenCalledTimes(3);
         expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ complete: true }));
+        coordinator.dispose();
+    });
+
+    it('keeps a bounded interaction window on the main thread before handing off the tail', () => {
+        const steps = [
+            createProgress({
+                anchorReady: true,
+                didPublish: true,
+                didPublishAnchor: true,
+                publishedPageCount: 3,
+                pageCount: 20,
+            }),
+            createProgress({
+                anchorReady: true,
+                didPublish: true,
+                publishedPageCount: 4,
+                pageCount: 20,
+            }),
+            createProgress({
+                anchorReady: true,
+                didPublish: true,
+                publishedPageCount: 5,
+                pageCount: 20,
+            }),
+            createProgress({
+                anchorReady: true,
+                didPublish: true,
+                publishedPageCount: 7,
+                pageCount: 20,
+            }),
+        ];
+        const skeleton = {
+            startIncrementalLayout: vi.fn(() => 1),
+            stepIncrementalLayout: vi.fn(() => steps.shift()!),
+            cancelIncrementalLayout: vi.fn(),
+        } satisfies DocumentLayoutSchedulingSkeleton;
+        const onForegroundReady = vi.fn();
+        const coordinator = new DocLayoutCoordinatorService();
+
+        coordinator.schedule(skeleton, {
+            reason: 'edit',
+            anchor: 30,
+            foregroundPageCount: 5,
+            foregroundBudgetMs: 1_000,
+        }, {
+            onProgress: vi.fn(),
+            onForegroundReady,
+        });
+        vi.runAllTimers();
+
+        expect(skeleton.stepIncrementalLayout).toHaveBeenCalledTimes(4);
+        expect(onForegroundReady).toHaveBeenCalledTimes(1);
+        expect(onForegroundReady).toHaveBeenCalledWith(expect.objectContaining({ publishedPageCount: 7 }));
         coordinator.dispose();
     });
 
@@ -290,11 +343,15 @@ describe('DocLayoutCoordinatorService', () => {
             skeleton,
             executorService,
             { reason: 'edit', anchor: 12 },
+            undefined,
             { onProgress },
             vi.fn()
         );
 
-        expect(skeleton.beginExternalLayout).toHaveBeenCalledWith({ reason: 'edit', anchor: 12 });
+        expect(skeleton.beginExternalLayout).toHaveBeenCalledWith({
+            reason: 'edit',
+            protectedPageRange: undefined,
+        });
         await vi.runAllTimersAsync();
         expect(executorService.startLayout).toHaveBeenCalledTimes(1);
         expect(executorService.startLayout).toHaveBeenCalledWith(
@@ -352,6 +409,7 @@ describe('DocLayoutCoordinatorService', () => {
             skeleton,
             executorService,
             { reason: 'initial' },
+            undefined,
             { onProgress },
             vi.fn()
         );

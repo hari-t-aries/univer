@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import type { IDocumentSkeletonDrawing } from '../../../../basics/i-document-skeleton-cached';
 import {
     BooleanNumber,
     ColumnSeparatorType,
@@ -41,6 +40,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     DocumentSkeletonPageType,
     GlyphType,
+    type IDocumentSkeletonDrawing,
 
     PageLayoutType,
 } from '../../../../basics/i-document-skeleton-cached';
@@ -1325,6 +1325,65 @@ describe('doc skeleton', () => {
 
         expected.dispose();
         skeleton.dispose();
+        univer.dispose();
+    });
+
+    it('rebuilds the active interaction page without synchronously traversing an earlier remote edit', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = Array.from(
+            { length: 180 },
+            (_, index) => `Collaborative paragraph ${index} wraps onto compact physical pages.\r`
+        ).join('');
+        const oldModel = createDocumentModelWithStyle(content, {});
+        oldModel.updateDocumentDataPageSize(180, 200);
+        const viewModel = new DocumentViewModel(oldModel);
+        const skeleton = DocumentSkeleton.create(viewModel, localeService);
+        skeleton.calculate();
+        const previousPages = skeleton.getSkeletonData()!.pages;
+        expect(previousPages.length).toBeGreaterThan(10);
+
+        const dirtyPageIndex = 1;
+        const activePageIndex = 8;
+        const dirtyOffset = previousPages[dirtyPageIndex].st + 2;
+        const previousActiveOffset = previousPages[activePageIndex].st + 5;
+        const nextSnapshot = structuredClone(oldModel.getSnapshot());
+        const previousDataStream = nextSnapshot.body!.dataStream;
+        nextSnapshot.body!.dataStream = `${previousDataStream.slice(0, dirtyOffset)}B${previousDataStream.slice(dirtyOffset)}`;
+        for (const paragraph of nextSnapshot.body!.paragraphs ?? []) {
+            if (paragraph.startIndex >= dirtyOffset) {
+                paragraph.startIndex++;
+            }
+        }
+        const nextModel = new DocumentDataModel(nextSnapshot);
+        viewModel.reset(nextModel);
+
+        const priorityAnchor = previousActiveOffset + 1;
+        const generation = skeleton.startIncrementalLayout({
+            reason: 'edit',
+            anchor: priorityAnchor,
+            priorityAnchor,
+            invalidation: {
+                oldStart: dirtyOffset,
+                oldEnd: dirtyOffset,
+                newEnd: dirtyOffset + 1,
+            },
+            preserveInteractionWindow: true,
+        });
+        let progress = skeleton.stepIncrementalLayout(generation, 0);
+        for (let step = 0; step < 500 && !progress.anchorReady; step++) {
+            progress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+
+        expect(progress.anchorReady).toBe(true);
+        expect(progress.publishedPageCount).toBeGreaterThanOrEqual(activePageIndex + 1);
+        expect(skeleton.getSkeletonData()?.pages[dirtyPageIndex]).toMatchObject({
+            isLayoutPlaceholder: true,
+        });
+        expect(skeleton.findNodePositionByCharIndex(priorityAnchor)?.page).toBeGreaterThanOrEqual(activePageIndex - 1);
+
+        skeleton.dispose();
+        nextModel.dispose();
         univer.dispose();
     });
 

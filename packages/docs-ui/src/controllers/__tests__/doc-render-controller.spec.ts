@@ -16,8 +16,7 @@
 
 // @vitest-environment jsdom
 
-import type { ICommandInfo } from '@univerjs/core';
-import { DOCS_NORMAL_EDITOR_UNIT_ID_KEY, DocumentFlavor, JSONX, PositionedObjectLayoutType } from '@univerjs/core';
+import { DOCS_NORMAL_EDITOR_UNIT_ID_KEY, DocumentFlavor, type ICommandInfo, JSONX, PositionedObjectLayoutType } from '@univerjs/core';
 import { RichTextEditingMutation } from '@univerjs/docs';
 import { Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
@@ -113,11 +112,18 @@ function createControllerFixture(options?: {
         elapsedTime: number;
         estimatedHeight?: number;
         estimatedPageCount?: number;
+        pageCount?: number;
+        publishedPageCount?: number;
         processedBlockCount?: number;
         totalBlockCount?: number;
     }>;
     anchorPageType?: number;
     anchorPage?: number;
+    activeRange?: {
+        startOffset: number;
+        endOffset: number;
+        isActive: boolean;
+    };
     drawings?: Record<string, {
         layoutType: PositionedObjectLayoutType;
     }>;
@@ -157,12 +163,12 @@ function createControllerFixture(options?: {
                 publicationRevision: progress.complete ? 2 : 1,
                 didPublish: progress.anchorReady,
                 didPublishAnchor: publishesAnchor,
-                publishedPageCount: 1,
+                publishedPageCount: progress.publishedPageCount ?? 1,
                 reason: 'edit',
                 mode: 'paginated',
                 cancelled: false,
                 laidOutThrough: 1,
-                pageCount: 1,
+                pageCount: progress.pageCount ?? 1,
                 processedBlockCount: 1,
                 totalBlockCount: 1,
                 estimatedPageCount: 1,
@@ -174,7 +180,7 @@ function createControllerFixture(options?: {
         cancelIncrementalLayout: vi.fn(),
         beginExternalLayout: vi.fn(),
         cancelExternalLayout: vi.fn(),
-        applyLayoutPublication: vi.fn(),
+        applyLayoutPublication: vi.fn(() => ({ requiresRecovery: false })),
         hasCompleteLayout: vi.fn(() => options?.hasCompleteLayout ?? true),
         findNodePositionByCharIndex: vi.fn(() => ({
             page: options?.anchorPage ?? 0,
@@ -271,6 +277,7 @@ function createControllerFixture(options?: {
     };
     const selectionManager = {
         refreshSelection: vi.fn(),
+        getActiveTextRange: vi.fn(() => options?.activeRange),
     };
     const backScrollController = {
         scrollToRange: vi.fn(),
@@ -284,6 +291,9 @@ function createControllerFixture(options?: {
     };
     const layoutExecutorService = {
         getExecutor: vi.fn(() => options?.useWorker ? {} : null),
+        getExecutorStatus: vi.fn(() => ({ state: 'active' })),
+        recoverExecutor: vi.fn(() => Promise.resolve()),
+        completeRecovery: vi.fn(),
         startLayout: vi.fn(() => new Promise(() => {})),
         stepLayout: vi.fn(),
         publishBacklog: vi.fn(),
@@ -497,11 +507,20 @@ describe('doc render controller', () => {
     it('publishes the edited page on the main thread before handing the tail to the Worker', async () => {
         const { commandCallbacks, controller, layoutExecutorService, selectionManager, skeletonManager } = createControllerFixture({
             useWorker: true,
-            layoutProgress: [{
+            pages: Array.from({ length: 5 }, () => ({
+                pageWidth: 640,
+                pageHeight: 900,
+                skeDrawings: new Map(),
+                skeTables: new Map(),
+            })),
+            layoutProgress: Array.from({ length: 5 }, (_, pageIndex) => ({
                 complete: false,
                 anchorReady: true,
+                didPublishAnchor: pageIndex === 0,
                 elapsedTime: 1,
-            }],
+                pageCount: 20,
+                publishedPageCount: pageIndex + 1,
+            })),
         });
         const skeleton = skeletonManager.getSkeleton();
 
@@ -516,11 +535,22 @@ describe('doc render controller', () => {
         expect(skeleton.startIncrementalLayout).toHaveBeenCalledTimes(1);
         expect(skeleton.beginExternalLayout).not.toHaveBeenCalled();
 
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-        await Promise.resolve();
+        for (let pageIndex = 0; pageIndex < 5; pageIndex++) {
+            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        }
 
         expect(selectionManager.refreshSelection).toHaveBeenCalledTimes(1);
-        expect(skeleton.beginExternalLayout).toHaveBeenCalledWith({ reason: 'edit', anchor: undefined, invalidation: undefined });
+        expect(skeleton.beginExternalLayout).not.toHaveBeenCalled();
+
+        await new Promise<void>((resolve) => setTimeout(resolve, 160));
+
+        expect(skeleton.beginExternalLayout).toHaveBeenCalledWith({
+            reason: 'edit',
+            protectedPageRange: {
+                startPageIndex: 0,
+                endPageIndex: 4,
+            },
+        });
         expect(layoutExecutorService.startLayout).toHaveBeenCalledTimes(1);
 
         controller.dispose();
@@ -571,6 +601,49 @@ describe('doc render controller', () => {
         // page coordinates are not stable until the background pass reaches a page
         // boundary. Never back-scroll with those transient coordinates.
         expect(backScrollController.scrollToRange).not.toHaveBeenCalled();
+    });
+
+    it('keeps the local caret as the priority anchor when a remote edit dirties an earlier page', () => {
+        const { commandCallbacks, controller, skeletonManager } = createControllerFixture({
+            useWorker: true,
+            activeRange: {
+                startOffset: 9_000,
+                endOffset: 9_000,
+                isActive: true,
+            },
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                isSync: true,
+                textRanges: null,
+                actions: ['body', {
+                    et: 'text-x',
+                    e: [
+                        { t: 'r', len: 10 },
+                        { t: 'i', len: 1, body: { dataStream: 'B' } },
+                    ],
+                }],
+            },
+        } satisfies ICommandInfo);
+
+        expect(skeletonManager.getSkeleton().startIncrementalLayout).toHaveBeenCalledWith({
+            reason: 'edit',
+            anchor: 9_000,
+            priorityAnchor: 9_000,
+            invalidation: {
+                oldStart: 10,
+                oldEnd: 10,
+                newEnd: 11,
+            },
+            foregroundPageCount: 5,
+            foregroundBudgetMs: 28,
+            preserveInteractionWindow: true,
+        });
+
+        controller.dispose();
     });
 
     it('keeps UNSPECIFIED editor mutations on the synchronous layout path', () => {

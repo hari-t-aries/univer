@@ -14,17 +14,9 @@
  * limitations under the License.
  */
 
-import type {
-    DocLayoutExecutorService,
-    IDocLayoutMountIdentity,
-    IDocLayoutStartOptions,
-    IDocLayoutStepResult,
-} from '@univerjs/docs';
-import type { DocumentLayoutReason, DocumentSkeleton, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from '@univerjs/engine-render';
+import type { DocumentLayoutReason, DocumentSkeleton, IDocumentLayoutInvalidation, IDocumentLayoutProgress, IDocumentLayoutProtectedPageRange } from '@univerjs/engine-render';
 import { Disposable } from '@univerjs/core';
-import {
-    DocLayoutSessionStatus,
-} from '@univerjs/docs';
+import { DocLayoutSessionStatus, type DocLayoutExecutorService, type IDocLayoutMountIdentity, type IDocLayoutStartOptions, type IDocLayoutStepResult } from '@univerjs/docs';
 
 const FOREGROUND_BUDGET_MS = 8;
 const WORKER_FOREGROUND_BUDGET_MS = 32;
@@ -32,6 +24,8 @@ const BACKGROUND_BUDGET_MS = 12;
 const BACKGROUND_YIELD_MS = 4;
 const BACKGROUND_RESUME_DELAY_MS = 4;
 const EDIT_BACKGROUND_RESUME_DELAY_MS = 120;
+const EDIT_FOREGROUND_PAGE_COUNT = 5;
+const EDIT_FOREGROUND_BUDGET_MS = 28;
 let docLayoutMountSequence = 0;
 
 interface IInputPendingSchedulingHost {
@@ -62,6 +56,7 @@ function hasPendingUserInput(): boolean {
 export interface IDocLayoutCoordinatorCallbacks {
     onProgress: (progress: IDocumentLayoutProgress, publication?: IDocLayoutStepResult['publication']) => void;
     onComplete?: (progress: IDocumentLayoutProgress) => void;
+    onForegroundReady?: (progress: IDocumentLayoutProgress) => void;
 }
 
 interface IScheduledLayoutBase {
@@ -79,6 +74,10 @@ interface IScheduledMainThreadLayout extends IScheduledLayoutBase {
     executor: 'main-thread';
     skeleton: DocumentLayoutSchedulingSkeleton;
     generation: number;
+    foregroundBudgetMs: number;
+    foregroundElapsedMs: number;
+    foregroundPageCount: number;
+    foregroundTargetPageCount: number | null;
 }
 
 export type DocumentLayoutSchedulingSkeleton = Pick<
@@ -138,7 +137,11 @@ export class DocLayoutCoordinatorService extends Disposable {
         options: {
             reason: DocumentLayoutReason;
             anchor?: number;
+            priorityAnchor?: number;
             invalidation?: IDocumentLayoutInvalidation;
+            foregroundPageCount?: number;
+            foregroundBudgetMs?: number;
+            preserveInteractionWindow?: boolean;
         },
         callbacks: IDocLayoutCoordinatorCallbacks
     ): number {
@@ -154,6 +157,10 @@ export class DocLayoutCoordinatorService extends Disposable {
             backgroundResumeDelayMs,
             nextBackgroundDelayMs: backgroundResumeDelayMs,
             anchorReady: false,
+            foregroundBudgetMs: options.foregroundBudgetMs ?? EDIT_FOREGROUND_BUDGET_MS,
+            foregroundElapsedMs: 0,
+            foregroundPageCount: options.foregroundPageCount ?? EDIT_FOREGROUND_PAGE_COUNT,
+            foregroundTargetPageCount: null,
         };
         // The mutation queues its new logical selection in the same task. Begin the
         // foreground layout on the next animation frame so that logical state is
@@ -169,6 +176,7 @@ export class DocLayoutCoordinatorService extends Disposable {
         skeleton: ExternalLayoutPresentation,
         executorService: DocLayoutSchedulingExecutor,
         options: IDocLayoutStartOptions,
+        protectedPageRange: IDocumentLayoutProtectedPageRange | undefined,
         callbacks: IDocLayoutCoordinatorCallbacks,
         onError: (error: unknown) => void
     ): void {
@@ -200,7 +208,10 @@ export class DocLayoutCoordinatorService extends Disposable {
             mountEpoch: this._mountEpoch,
             viewportEpoch,
         };
-        skeleton.beginExternalLayout(options);
+        skeleton.beginExternalLayout({
+            reason: options.reason,
+            protectedPageRange,
+        });
         const backgroundResumeDelayMs = getBackgroundResumeDelay(options.reason);
         this._scheduledLayout = {
             executor: 'worker',
@@ -365,7 +376,9 @@ export class DocLayoutCoordinatorService extends Disposable {
             return;
         }
 
+        const foregroundStepStartedAt = performance.now();
         const progress = scheduledLayout.skeleton.stepIncrementalLayout(scheduledLayout.generation, budgetMs);
+        scheduledLayout.foregroundElapsedMs += performance.now() - foregroundStepStartedAt;
         if (this._scheduledLayout !== scheduledLayout || progress.cancelled) {
             return;
         }
@@ -376,6 +389,29 @@ export class DocLayoutCoordinatorService extends Disposable {
             this._scheduledLayout = null;
             scheduledLayout.callbacks.onComplete?.(progress);
             return;
+        }
+
+        if (scheduledLayout.callbacks.onForegroundReady != null) {
+            if (progress.didPublishAnchor && scheduledLayout.foregroundTargetPageCount == null) {
+                scheduledLayout.foregroundTargetPageCount = progress.publishedPageCount +
+                    Math.max(0, scheduledLayout.foregroundPageCount - 1);
+            }
+            const foregroundTargetPageCount = scheduledLayout.foregroundTargetPageCount;
+            if (foregroundTargetPageCount != null) {
+                const foregroundReady = progress.publishedPageCount >= foregroundTargetPageCount ||
+                    scheduledLayout.foregroundElapsedMs >= scheduledLayout.foregroundBudgetMs;
+                if (foregroundReady) {
+                    // TODO(@ai-review): Confirm the 28 ms soft budget still preserves the active page when one table or paragraph block alone exceeds the budget.
+                    this._scheduledLayout = null;
+                    scheduledLayout.skeleton.cancelIncrementalLayout(scheduledLayout.generation);
+                    this._cancelCallbacks();
+                    scheduledLayout.callbacks.onForegroundReady(progress);
+                    return;
+                }
+
+                this._scheduleForeground();
+                return;
+            }
         }
 
         if (

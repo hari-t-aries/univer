@@ -188,6 +188,101 @@ describe('worker document layout session', () => {
         localeService.dispose();
     });
 
+    it('keeps an interactive main-thread page mounted while Worker pages reconcile around it', () => {
+        vi.stubGlobal('document', undefined);
+        vi.stubGlobal('OffscreenCanvas', class {
+            getContext() {
+                return {
+                    font: '',
+                    textBaseline: 'alphabetic',
+                    measureText(content: string) {
+                        return {
+                            width: content.length * 7,
+                            fontBoundingBoxAscent: 9,
+                            fontBoundingBoxDescent: 3,
+                            actualBoundingBoxAscent: 8,
+                            actualBoundingBoxDescent: 2,
+                        };
+                    },
+                };
+            }
+        });
+
+        const dataModel = createDocumentModelWithStyle(`${'Protected page content '.repeat(240)}\r`, {});
+        dataModel.updateDocumentStyle({ documentFlavor: DocumentFlavor.TRADITIONAL });
+        dataModel.updateDocumentDataPageSize(240, 180);
+        const localeService = new LocaleService();
+        const session = new DocumentLayoutSession(dataModel, localeService);
+        const targetModel = new DocumentDataModel(structuredClone(dataModel.getSnapshot()));
+        const targetSkeleton = DocumentSkeleton.create(new DocumentViewModel(targetModel), new LocaleService());
+        targetSkeleton.calculate();
+
+        const initialGeneration = session.start({ reason: 'initial' });
+        let initialResult = session.step(initialGeneration, 0);
+        for (let step = 0; step < 2_000 && !initialResult.progress.complete; step++) {
+            initialResult = session.step(initialGeneration, 0);
+        }
+        expect(initialResult.progress.complete).toBe(true);
+
+        const anchor = Math.floor((dataModel.getBody()?.dataStream.length ?? 0) / 3);
+        const textX = new TextX();
+        textX.push({ t: TextXActionType.RETAIN, len: anchor });
+        textX.push({ t: TextXActionType.INSERT, len: 1, body: { dataStream: 'X' } });
+        const actions = JSONX.getInstance().editOp(textX.serialize(), ['body']);
+        dataModel.apply(actions);
+        targetModel.apply(actions);
+        session.resetDataModel(dataModel);
+        targetSkeleton.getViewModel().reset(targetModel);
+
+        const mainGeneration = targetSkeleton.startIncrementalLayout({
+            reason: 'edit',
+            anchor,
+            invalidation: { oldStart: anchor, oldEnd: anchor, newEnd: anchor + 1 },
+        });
+        let mainProgress = targetSkeleton.stepIncrementalLayout(mainGeneration, 8);
+        for (let step = 0; step < 2_000 && !mainProgress.didPublishAnchor; step++) {
+            mainProgress = targetSkeleton.stepIncrementalLayout(mainGeneration, 8);
+        }
+        expect(mainProgress.didPublishAnchor).toBe(true);
+        const protectedPageIndex = targetSkeleton.findNodePositionByCharIndex(anchor)?.page ?? -1;
+        const protectedPage = targetSkeleton.getSkeletonData()?.pages[protectedPageIndex];
+        expect(protectedPageIndex).toBeGreaterThanOrEqual(0);
+        expect(protectedPage).toBeDefined();
+
+        targetSkeleton.beginExternalLayout({
+            reason: 'edit',
+            protectedPageRange: {
+                startPageIndex: protectedPageIndex,
+                endPageIndex: protectedPageIndex,
+            },
+        });
+        const workerGeneration = session.start({
+            reason: 'edit',
+            anchor,
+            invalidation: { oldStart: anchor, oldEnd: anchor, newEnd: anchor + 1 },
+        });
+        let workerResult = session.step(workerGeneration, 0);
+        for (let step = 0; step < 2_000; step++) {
+            if (workerResult.publication != null) {
+                targetSkeleton.applyLayoutPublication(workerResult.publication, workerResult.progress);
+            }
+            if (workerResult.progress.complete) {
+                break;
+            }
+            workerResult = session.step(workerGeneration, 0);
+        }
+
+        expect(workerResult.progress.complete).toBe(true);
+        expect(targetSkeleton.getSkeletonData()?.pages[protectedPageIndex]).toBe(protectedPage);
+        expect(targetSkeleton.getSkeletonData()?.pages[protectedPageIndex]?.isLayoutPlaceholder).not.toBe(true);
+
+        session.dispose();
+        targetSkeleton.dispose();
+        dataModel.dispose();
+        targetModel.dispose();
+        localeService.dispose();
+    });
+
     it('publishes inline drawings with the page that owns their flow geometry', () => {
         vi.stubGlobal('document', undefined);
         vi.stubGlobal('OffscreenCanvas', class {

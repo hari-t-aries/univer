@@ -18,6 +18,9 @@ import type enUS from './en-US';
 
 const locale: typeof enUS = {
     'docs-ui': {
+        layout: {
+            recovering: 'Restaurando o layout do documento…',
+        },
         toolbar: {
             undo: 'Desfazer',
             redo: 'Refazer',

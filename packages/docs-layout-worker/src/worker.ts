@@ -14,41 +14,12 @@
  * limitations under the License.
  */
 
-import type {
-    IDocLayoutCancelRequest,
-    IDocLayoutCreateSessionRequest,
-    IDocLayoutDisposeMountRequest,
-    IDocLayoutDisposeSessionRequest,
-    IDocLayoutMountIdentity,
-    IDocLayoutStartRequest,
-    IDocLayoutStartResult,
-    IDocLayoutStepRequest,
-    IDocLayoutStepResult,
-} from '@univerjs/docs';
-import type {
-    IDocsCustomBlockRenderViewport,
-} from '@univerjs/engine-render';
-import type { IMessageProtocol } from '@univerjs/rpc';
-import type {
-    IDocsLayoutWorkerCapabilities,
-    IDocsLayoutWorkerRuntime,
-} from './protocol';
 import { DocumentDataModel, LocaleService } from '@univerjs/core';
-import {
-    DocLayoutExecutorType,
-    DocLayoutSessionStatus,
-} from '@univerjs/docs';
-import {
-    DocumentLayoutSession,
-    FontCache,
-    setDocsCustomBlockRenderViewportProvider,
-} from '@univerjs/engine-render';
-import { ChannelService, fromModule } from '@univerjs/rpc';
+import { DocLayoutExecutorType, DocLayoutSessionStatus, type IDocLayoutCancelRequest, type IDocLayoutCreateSessionRequest, type IDocLayoutDisposeMountRequest, type IDocLayoutDisposeSessionRequest, type IDocLayoutMountIdentity, type IDocLayoutStartRequest, type IDocLayoutStartResult, type IDocLayoutStepRequest, type IDocLayoutStepResult } from '@univerjs/docs';
+import { DocumentLayoutSession, FontCache, type IDocsCustomBlockRenderViewport, setDocsCustomBlockRenderViewportProvider } from '@univerjs/engine-render';
+import { ChannelService, fromModule, type IMessageProtocol } from '@univerjs/rpc';
 import { Observable, shareReplay } from 'rxjs';
-import {
-    DOCS_LAYOUT_WORKER_CHANNEL,
-    DOCS_LAYOUT_WORKER_PROTOCOL_VERSION,
-} from './protocol';
+import { DOCS_LAYOUT_WORKER_CHANNEL, DOCS_LAYOUT_WORKER_PROTOCOL_VERSION, type IDocsLayoutWorkerCapabilities, type IDocsLayoutWorkerRuntime } from './protocol';
 
 const FONT_PROBE_CONTENT = 'Univer 文档 Worker 0123456789';
 const FONT_PROBE_STYLE = '16px Arial';
@@ -106,6 +77,15 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
                 actualBoundingBoxDescent: metrics.actualBoundingBoxDescent,
             },
         };
+    }
+
+    async recover(): Promise<void> {
+        for (const session of this._sessions.values()) {
+            for (const mount of session.layoutSessions.values()) {
+                mount.layoutSession.dispose();
+            }
+        }
+        this._sessions.clear();
     }
 
     async createSession(request: IDocLayoutCreateSessionRequest): Promise<void> {
@@ -205,6 +185,7 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
         const generation = mount.layoutSession.start({
             reason: request.reason,
             anchor: request.anchor,
+            priorityAnchor: request.priorityAnchor,
             invalidation: request.invalidation,
         });
         return {

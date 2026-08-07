@@ -14,29 +14,22 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, LocaleService, Nullable } from '@univerjs/core';
+import { Disposable, type DocumentDataModel, type LocaleService, type Nullable } from '@univerjs/core';
 import type { IDocumentSkeletonCached, IDocumentSkeletonPage } from './basics/i-document-skeleton-cached';
-import type {
-    IDocumentSkeletonPagePatch,
-} from './components/docs/layout/document-layout-page-patch';
+import { hydrateDocumentSkeletonPage, type IDocumentSkeletonPagePatch, serializeDocumentSkeletonContinuousBlock, serializeDocumentSkeletonPage } from './components/docs/layout/document-layout-page-patch';
 import type {
     IDocumentLayoutGeometryPublication,
     IDocumentLayoutPagePublication,
     IDocumentLayoutResourcePublication,
 } from './components/docs/layout/document-layout-publication';
 import type { DocumentLayoutReason, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from './components/docs/layout/document-layout-types';
-import { Disposable } from '@univerjs/core';
 import { DocumentSkeleton } from './components/docs/layout/doc-skeleton';
-import {
-    hydrateDocumentSkeletonPage,
-    serializeDocumentSkeletonContinuousBlock,
-    serializeDocumentSkeletonPage,
-} from './components/docs/layout/document-layout-page-patch';
 import { DocumentViewModel } from './components/docs/view-model/document-view-model';
 
 export interface IDocumentLayoutSessionStartOptions {
     reason?: DocumentLayoutReason;
     anchor?: number;
+    priorityAnchor?: number;
     invalidation?: IDocumentLayoutInvalidation;
 }
 

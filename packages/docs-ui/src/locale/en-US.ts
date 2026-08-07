@@ -16,6 +16,9 @@
 
 const locale = {
     'docs-ui': {
+        layout: {
+            recovering: 'Restoring document layout…',
+        },
         toolbar: {
             undo: 'Undo',
             redo: 'Redo',
