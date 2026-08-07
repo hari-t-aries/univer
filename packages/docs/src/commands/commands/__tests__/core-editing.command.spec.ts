@@ -179,7 +179,7 @@ describe('core editing commands', () => {
         expect(testBed.doc.getSnapshot().footers?.['footer-1'].body.dataStream).toBe('Y\r\n');
     });
 
-    it('rejects invalid rich text mutations in header segments and rolls them back', () => {
+    it('rejects invalid rich text mutations after validating a structure-preserving header edit', () => {
         testBed.univer.dispose();
         testBed = createTestBed({
             id: 'test',
@@ -202,8 +202,20 @@ describe('core editing commands', () => {
         });
         commandService = testBed.get(ICommandService);
 
+        expect(commandService.syncExecuteCommand(InsertTextCommand.id, {
+            unitId: 'test',
+            segmentId: 'header-1',
+            body: { dataStream: 'X' },
+            range: {
+                startOffset: 0,
+                endOffset: 0,
+                collapsed: true,
+                segmentId: 'header-1',
+            },
+        })).toBe(true);
+
         const actions = JSONX.getInstance().editOp([
-            { t: TextXActionType.RETAIN, len: 4 },
+            { t: TextXActionType.RETAIN, len: 5 },
             { t: TextXActionType.DELETE, len: 2 },
         ], getRichTextEditPath(testBed.doc, 'header-1'));
 
@@ -213,7 +225,7 @@ describe('core editing commands', () => {
             actions,
             textRanges: null,
         })).toThrow('[DocStructure] header header-1');
-        expect(testBed.doc.getSnapshot().headers?.['header-1'].body.dataStream).toBe('Head\r\n');
+        expect(testBed.doc.getSnapshot().headers?.['header-1'].body.dataStream).toBe('XHead\r\n');
     });
 
     it('expands deletion to whole custom entities', () => {

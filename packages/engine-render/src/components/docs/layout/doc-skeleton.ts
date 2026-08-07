@@ -144,6 +144,7 @@ interface IIncrementalLayoutState {
     lastPublishedPageCount: number;
     lastPublishedBlockCount: number;
     publicationRevision: number;
+    reuseUnaffectedTail: boolean;
     reusedTail: boolean;
     dirtyRetryCount: number;
 }
@@ -694,6 +695,7 @@ export class DocumentSkeleton extends Skeleton {
         anchor?: number;
         invalidation?: IDocumentLayoutInvalidation;
         bounds?: IViewportInfo;
+        reuseUnaffectedTail?: boolean;
     }): number {
         this.cancelIncrementalLayout();
         this._externalLayoutProgress = null;
@@ -764,6 +766,7 @@ export class DocumentSkeleton extends Skeleton {
                 : 0,
             lastPublishedBlockCount: incrementalStart.processedBlockCount,
             publicationRevision: 0,
+            reuseUnaffectedTail: options?.reuseUnaffectedTail !== false,
             reusedTail: false,
             dirtyRetryCount: 0,
         };
@@ -1449,14 +1452,30 @@ export class DocumentSkeleton extends Skeleton {
         skeletonData.top = publication.top;
         skeletonData.st = publication.st;
         skeletonData.ed = publication.ed;
-        skeletonData.skeHeaders = new Map(publication.skeHeaders.map(([segmentId, pagesByWidth]) => [
-            segmentId,
-            new Map(pagesByWidth.map(([width, page]) => [width, hydrateDocumentSkeletonPage(page)])),
-        ]));
-        skeletonData.skeFooters = new Map(publication.skeFooters.map(([segmentId, pagesByWidth]) => [
-            segmentId,
-            new Map(pagesByWidth.map(([width, page]) => [width, hydrateDocumentSkeletonPage(page)])),
-        ]));
+        if (publication.resources.reset) {
+            skeletonData.skeHeaders.clear();
+            skeletonData.skeFooters.clear();
+        }
+        for (const [segmentId, pagesByWidth] of publication.resources.skeHeaders) {
+            let hydratedPagesByWidth = skeletonData.skeHeaders.get(segmentId);
+            if (hydratedPagesByWidth == null) {
+                hydratedPagesByWidth = new Map();
+                skeletonData.skeHeaders.set(segmentId, hydratedPagesByWidth);
+            }
+            for (const [width, page] of pagesByWidth) {
+                hydratedPagesByWidth.set(width, hydrateDocumentSkeletonPage(page));
+            }
+        }
+        for (const [segmentId, pagesByWidth] of publication.resources.skeFooters) {
+            let hydratedPagesByWidth = skeletonData.skeFooters.get(segmentId);
+            if (hydratedPagesByWidth == null) {
+                hydratedPagesByWidth = new Map();
+                skeletonData.skeFooters.set(segmentId, hydratedPagesByWidth);
+            }
+            for (const [width, page] of pagesByWidth) {
+                hydratedPagesByWidth.set(width, hydrateDocumentSkeletonPage(page));
+            }
+        }
 
         if (publication.kind === 'block') {
             applyDocumentSkeletonContinuousBlock(skeletonData, publication.block);
@@ -2481,6 +2500,7 @@ export class DocumentSkeleton extends Skeleton {
         const invalidation = state.invalidation;
         const previous = this._lastCompleteSkeletonData;
         if (
+            !state.reuseUnaffectedTail ||
             state.mode !== 'paginated' ||
             state.reason !== 'edit' ||
             state.anchorPublished ||

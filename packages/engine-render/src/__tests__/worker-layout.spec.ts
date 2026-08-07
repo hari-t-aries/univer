@@ -153,6 +153,12 @@ describe('worker document layout session', () => {
             publication?.kind === 'page' ? publication.pages : []
         );
         expect(pagePublications.length).toBeGreaterThan(1);
+        expect(publications.every((publication) =>
+            publication == null || publication.kind !== 'page' || publication.pages.length <= 1
+        )).toBe(true);
+        const geometryPublications = publications.filter((publication) => publication != null);
+        expect(geometryPublications[0]?.resources.reset).toBe(true);
+        expect(geometryPublications.slice(1).every((publication) => !publication.resources.reset)).toBe(true);
         expect(() => structuredClone(publications)).not.toThrow();
         expect(DocumentLayoutSession.hydratePage(pagePublications[0]).sections.length).toBeGreaterThan(0);
         expectBoundedPatchTransfer(transferDurations);

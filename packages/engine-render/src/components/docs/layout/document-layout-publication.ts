@@ -22,15 +22,17 @@ export interface IDocumentLayoutPagePublication {
 }
 
 export interface IDocumentLayoutResourcePublication {
+    reset: boolean;
     skeHeaders: Array<[string, Array<[number, IDocumentSkeletonPagePatch]>]>;
     skeFooters: Array<[string, Array<[number, IDocumentSkeletonPagePatch]>]>;
 }
 
-interface IDocumentLayoutGeometryPublicationBase extends IDocumentLayoutResourcePublication {
+interface IDocumentLayoutGeometryPublicationBase {
     left: number;
     top: number;
     st: number;
     ed?: number;
+    resources: IDocumentLayoutResourcePublication;
 }
 
 export interface IDocumentLayoutPageGeometryPublication extends IDocumentLayoutGeometryPublicationBase {

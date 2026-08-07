@@ -42,6 +42,24 @@ interface ITableNodeCache {
     table: DataStreamTreeNode;
 }
 
+const DATA_STREAM_TREE_TOKEN_PATTERN_SOURCE = `[${[
+    DataStreamTreeTokenType.PARAGRAPH,
+    DataStreamTreeTokenType.SECTION_BREAK,
+    DataStreamTreeTokenType.TABLE_START,
+    DataStreamTreeTokenType.TABLE_ROW_START,
+    DataStreamTreeTokenType.TABLE_CELL_START,
+    DataStreamTreeTokenType.TABLE_CELL_END,
+    DataStreamTreeTokenType.TABLE_ROW_END,
+    DataStreamTreeTokenType.TABLE_END,
+    DataStreamTreeTokenType.COLUMN_GROUP_START,
+    DataStreamTreeTokenType.COLUMN_START,
+    DataStreamTreeTokenType.COLUMN_END,
+    DataStreamTreeTokenType.COLUMN_GROUP_END,
+    DataStreamTreeTokenType.BLOCK_START,
+    DataStreamTreeTokenType.BLOCK_END,
+    DataStreamTreeTokenType.CUSTOM_BLOCK,
+].join('')}]`;
+
 export interface ICustomRangeInterceptor {
     getCustomRange: (index: number) => Nullable<ICustomRangeForInterceptor>;
     getCustomDecoration: (index: number) => Nullable<ICustomDecorationForInterceptor>;
@@ -74,10 +92,18 @@ function batchParent(
 }
 
 export function parseDataStreamToTree(dataStream: string, tables?: ICustomTable[]) {
-    let content = '';
-    const dataStreamLen = dataStream.length;
+    let contentStartIndex = 0;
     const sectionList: DataStreamTreeNode[] = [];
     const tableNodeCache: Map<string, ITableNodeCache> = new Map();
+    const tablesByRange = new Map<number, Map<number, ICustomTable>>();
+    for (const table of tables ?? []) {
+        let tablesByEnd = tablesByRange.get(table.startIndex);
+        if (tablesByEnd == null) {
+            tablesByEnd = new Map();
+            tablesByRange.set(table.startIndex, tablesByEnd);
+        }
+        tablesByEnd.set(table.endIndex, table);
+    }
     // Only use to cache the outer paragraphs.
     const paragraphList: DataStreamTreeNode[] = [];
     // Use to cache paragraphs in cell.
@@ -113,11 +139,13 @@ export function parseDataStreamToTree(dataStream: string, tables?: ICustomTable[
         return false;
     };
 
-    for (let i = 0; i < dataStreamLen; i++) {
-        const char = dataStream[i];
+    const tokenPattern = new RegExp(DATA_STREAM_TREE_TOKEN_PATTERN_SOURCE, 'g');
+    for (const match of dataStream.matchAll(tokenPattern)) {
+        const i = match.index;
+        const char = match[0];
 
         if (char === DataStreamTreeTokenType.PARAGRAPH) {
-            content += DataStreamTreeTokenType.PARAGRAPH;
+            const content = dataStream.slice(contentStartIndex, i + 1);
 
             const paragraphNode = DataStreamTreeNode.create(DataStreamTreeNodeType.PARAGRAPH, content);
 
@@ -126,21 +154,21 @@ export function parseDataStreamToTree(dataStream: string, tables?: ICustomTable[
                 // Paragraph Node will only has one table node.
                 batchParent(paragraphNode, [lastTableCache.table], DataStreamTreeNodeType.PARAGRAPH);
 
-                if (tables) {
-                    const table = tables.find((table) => table.startIndex === lastTableCache.table.startIndex && table.endIndex === lastTableCache.table.endIndex + 1);
-                    if (table) {
-                        tableNodeCache.set(table.tableId, { table: lastTableCache.table });
-                    }
+                const table = tablesByRange
+                    .get(lastTableCache.table.startIndex)
+                    ?.get(lastTableCache.table.endIndex + 1);
+                if (table) {
+                    tableNodeCache.set(table.tableId, { table: lastTableCache.table });
                 }
 
                 tableList.pop();
             }
 
             // Paragraph start and end index is from the first char of the paragraph to the last char of the paragraph. not include the Table content.
-            paragraphNode.setIndexRange(i - content.length + 1, i);
+            paragraphNode.setIndexRange(contentStartIndex, i);
             paragraphNode.addBlocks(currentBlocks);
             currentBlocks.length = 0;
-            content = '';
+            contentStartIndex = i + 1;
 
             if (tableCellList.length > 0) {
                 cellParagraphList.push(paragraphNode);
@@ -151,6 +179,7 @@ export function parseDataStreamToTree(dataStream: string, tables?: ICustomTable[
             }
         } else if (char === DataStreamTreeTokenType.SECTION_BREAK) {
             const sectionNode = DataStreamTreeNode.create(DataStreamTreeNodeType.SECTION_BREAK);
+            const content = dataStream.slice(contentStartIndex, i);
             const tempParagraphList = tableCellList.length > 0
                 ? cellParagraphList
                 : columnGroupList.length > 0
@@ -169,7 +198,6 @@ export function parseDataStreamToTree(dataStream: string, tables?: ICustomTable[
                 blockParagraph.addBlocks(currentBlocks);
                 tempParagraphList.push(blockParagraph);
                 currentBlocks.length = 0;
-                content = '';
             }
 
             if (tempParagraphList.length === 0) {
@@ -197,6 +225,7 @@ export function parseDataStreamToTree(dataStream: string, tables?: ICustomTable[
             }
 
             tempParagraphList.length = 0;
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.TABLE_START) {
             const tableNode = DataStreamTreeNode.create(DataStreamTreeNodeType.TABLE);
 
@@ -204,39 +233,46 @@ export function parseDataStreamToTree(dataStream: string, tables?: ICustomTable[
                 table: tableNode,
                 isFinished: false,
             });
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.TABLE_ROW_START) {
             const rowNode = DataStreamTreeNode.create(DataStreamTreeNodeType.TABLE_ROW);
 
             tableRowList.push(rowNode);
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.TABLE_CELL_START) {
             const cellNode = DataStreamTreeNode.create(DataStreamTreeNodeType.TABLE_CELL);
 
             tableCellList.push(cellNode);
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.TABLE_END) {
             const lastTable = tableList[tableList.length - 1];
             lastTable.isFinished = true;
-            content = '';
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.TABLE_ROW_END) {
             const rowNode = tableRowList.pop();
             const lastTableCache = tableList[tableList.length - 1];
 
             batchParent(lastTableCache.table, [rowNode!], DataStreamTreeNodeType.TABLE);
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.TABLE_CELL_END) {
             const cellNode = tableCellList.pop();
 
             const lastRow = tableRowList[tableRowList.length - 1];
 
             batchParent(lastRow, [cellNode!], DataStreamTreeNodeType.TABLE_ROW);
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.COLUMN_GROUP_START) {
             const columnGroupNode = DataStreamTreeNode.create(DataStreamTreeNodeType.COLUMN_GROUP);
             columnGroupNode.setIndexRange(i, i);
 
             columnGroupList.push(columnGroupNode);
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.COLUMN_START) {
             const columnNode = DataStreamTreeNode.create(DataStreamTreeNodeType.COLUMN);
             columnNode.setIndexRange(i, i);
 
             columnList.push(columnNode);
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.COLUMN_END) {
             const columnNode = columnList[columnList.length - 1];
             const columnChildren = columnSectionList.length > 0 ? columnSectionList : columnParagraphList;
@@ -246,6 +282,7 @@ export function parseDataStreamToTree(dataStream: string, tables?: ICustomTable[
             columnNode.setIndexRange(columnStartIndex, i);
             columnParagraphList.length = 0;
             columnSectionList.length = 0;
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.COLUMN_GROUP_END) {
             const columnGroupNode = columnGroupList.pop();
             const columnGroupStartIndex = columnGroupNode!.startIndex;
@@ -256,18 +293,13 @@ export function parseDataStreamToTree(dataStream: string, tables?: ICustomTable[
             columnList.length = 0;
             columnParagraphList.length = 0;
             columnSectionList.length = 0;
-            content = '';
-        } else if (char === DataStreamTreeTokenType.BLOCK_START) {
-            content += char;
+            contentStartIndex = i + 1;
         } else if (char === DataStreamTreeTokenType.BLOCK_END) {
-            if (content.length > 0 || !appendToPreviousParagraph(char)) {
-                content += char;
+            if (contentStartIndex === i && appendToPreviousParagraph(char)) {
+                contentStartIndex = i + 1;
             }
         } else if (char === DataStreamTreeTokenType.CUSTOM_BLOCK) {
             currentBlocks.push(i);
-            content += char;
-        } else {
-            content += char;
         }
     }
 

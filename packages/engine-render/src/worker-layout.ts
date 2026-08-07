@@ -15,13 +15,14 @@
  */
 
 import type { DocumentDataModel, LocaleService, Nullable } from '@univerjs/core';
-import type { IDocumentSkeletonPage } from './basics/i-document-skeleton-cached';
+import type { IDocumentSkeletonCached, IDocumentSkeletonPage } from './basics/i-document-skeleton-cached';
 import type {
     IDocumentSkeletonPagePatch,
 } from './components/docs/layout/document-layout-page-patch';
 import type {
     IDocumentLayoutGeometryPublication,
     IDocumentLayoutPagePublication,
+    IDocumentLayoutResourcePublication,
 } from './components/docs/layout/document-layout-publication';
 import type { DocumentLayoutReason, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from './components/docs/layout/document-layout-types';
 import { Disposable } from '@univerjs/core';
@@ -52,8 +53,12 @@ export class DocumentLayoutSession extends Disposable {
     private readonly _viewModel: DocumentViewModel;
     private readonly _skeleton: DocumentSkeleton;
     private _lastPublishedPageCount = 0;
+    private _layoutReason: DocumentLayoutReason = 'initial';
     private _continuousPageSnapshot: IDocumentSkeletonPagePatch | null = null;
     private _continuousReplacementOffset: number | undefined;
+    private readonly _publishedHeaderPages = new Map<string, Map<number, IDocumentSkeletonPage>>();
+    private readonly _publishedFooterPages = new Map<string, Map<number, IDocumentSkeletonPage>>();
+    private _resetPublishedResources = true;
 
     constructor(dataModel: DocumentDataModel, localeService: LocaleService) {
         super();
@@ -63,13 +68,20 @@ export class DocumentLayoutSession extends Disposable {
 
     start(options?: IDocumentLayoutSessionStartOptions): number {
         this._lastPublishedPageCount = 0;
+        this._layoutReason = options?.reason ?? 'initial';
+        this._publishedHeaderPages.clear();
+        this._publishedFooterPages.clear();
+        this._resetPublishedResources = true;
         if (options?.reason !== 'edit') {
             this._continuousPageSnapshot = null;
         }
         this._continuousReplacementOffset = options?.reason === 'edit'
             ? options.invalidation?.oldStart ?? options.anchor
             : undefined;
-        return this._skeleton.startIncrementalLayout(options);
+        return this._skeleton.startIncrementalLayout({
+            ...options,
+            reuseUnaffectedTail: false,
+        });
     }
 
     step(generation: number, budgetMs = 8): IDocumentLayoutStepResult {
@@ -115,16 +127,7 @@ export class DocumentLayoutSession extends Disposable {
             throw new Error('Document layout reported a publication without skeleton data.');
         }
 
-        const resources = {
-            skeHeaders: [...skeletonData.skeHeaders].map(([segmentId, pagesByWidth]) => [
-                segmentId,
-                [...pagesByWidth].map(([width, page]) => [width, serializeDocumentSkeletonPage(page)]),
-            ]),
-            skeFooters: [...skeletonData.skeFooters].map(([segmentId, pagesByWidth]) => [
-                segmentId,
-                [...pagesByWidth].map(([width, page]) => [width, serializeDocumentSkeletonPage(page)]),
-            ]),
-        } satisfies Pick<IDocumentLayoutGeometryPublication, 'skeHeaders' | 'skeFooters'>;
+        const resources = this._collectResourcePublication(skeletonData);
 
         if (progress.mode === 'continuous') {
             const page = skeletonData.pages[0];
@@ -147,15 +150,15 @@ export class DocumentLayoutSession extends Disposable {
                     st: skeletonData.st,
                     ed: skeletonData.ed,
                     block,
-                    ...resources,
+                    resources,
                 },
             };
         }
 
-        const startPageIndex = progress.complete || progress.didPublishAnchor
-            ? 0
-            : this._lastPublishedPageCount;
         const endPageIndex = progress.publishedPageCount;
+        const startPageIndex = this._layoutReason === 'edit' && progress.didPublishAnchor
+            ? Math.max(0, endPageIndex - 1)
+            : this._lastPublishedPageCount;
         const pages = skeletonData.pages
             .slice(startPageIndex, endPageIndex)
             .map((page, offset): IDocumentLayoutPagePublication => ({
@@ -173,8 +176,46 @@ export class DocumentLayoutSession extends Disposable {
                 st: skeletonData.st,
                 ed: skeletonData.ed,
                 pages,
-                ...resources,
+                resources,
             },
+        };
+    }
+
+    private _collectResourcePublication(
+        skeletonData: IDocumentSkeletonCached
+    ): IDocumentLayoutResourcePublication {
+        const collect = (
+            source: typeof skeletonData.skeHeaders,
+            published: Map<string, Map<number, IDocumentSkeletonPage>>
+        ): IDocumentLayoutResourcePublication['skeHeaders'] => {
+            const patches: IDocumentLayoutResourcePublication['skeHeaders'] = [];
+            for (const [segmentId, pagesByWidth] of source) {
+                let publishedPagesByWidth = published.get(segmentId);
+                if (publishedPagesByWidth == null) {
+                    publishedPagesByWidth = new Map();
+                    published.set(segmentId, publishedPagesByWidth);
+                }
+
+                const pagePatches: Array<[number, IDocumentSkeletonPagePatch]> = [];
+                for (const [width, page] of pagesByWidth) {
+                    if (publishedPagesByWidth.get(width) === page) {
+                        continue;
+                    }
+                    publishedPagesByWidth.set(width, page);
+                    pagePatches.push([width, serializeDocumentSkeletonPage(page)]);
+                }
+                if (pagePatches.length > 0) {
+                    patches.push([segmentId, pagePatches]);
+                }
+            }
+            return patches;
+        };
+        const reset = this._resetPublishedResources;
+        this._resetPublishedResources = false;
+        return {
+            reset,
+            skeHeaders: collect(skeletonData.skeHeaders, this._publishedHeaderPages),
+            skeFooters: collect(skeletonData.skeFooters, this._publishedFooterPages),
         };
     }
 }
