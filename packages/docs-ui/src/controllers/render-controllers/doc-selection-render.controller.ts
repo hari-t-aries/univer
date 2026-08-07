@@ -98,7 +98,8 @@ export class DocSelectionRenderController extends Disposable implements IRenderM
                 if (
                     isEditing &&
                     layoutProgress?.reason === 'edit' &&
-                    !layoutProgress.complete
+                    !layoutProgress.complete &&
+                    !layoutProgress.didPublishAnchor
                 ) {
                     // The mutation has already advanced the logical selection used by
                     // subsequent input. Keep drawing the last committed caret until the

@@ -99,6 +99,23 @@ describe('DocSelectionManagerService', () => {
         sub.unsubscribe();
     });
 
+    it('preserves the editing state for a committed layout refresh', () => {
+        const service = createService();
+        const refreshes: unknown[] = [];
+        const sub = service.refreshSelection$.subscribe((value) => refreshes.push(value));
+        service.__TEST_ONLY_setCurrentSelection({ unitId: 'doc-1', subUnitId: 'doc-1' });
+        service.replaceDocRanges([{ startOffset: 2, endOffset: 2 }], undefined, true);
+
+        service.refreshSelection(undefined, true);
+
+        expect(refreshes.at(-1)).toMatchObject({
+            unitId: 'doc-1',
+            subUnitId: 'doc-1',
+            isEditing: true,
+        });
+        sub.unsubscribe();
+    });
+
     it('exposes pending logical offsets before render geometry commits', () => {
         const service = createService();
         service.__TEST_ONLY_setCurrentSelection({ unitId: 'doc-1', subUnitId: 'doc-1' });

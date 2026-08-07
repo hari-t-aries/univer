@@ -58,7 +58,7 @@ function createEventSubject() {
     };
 }
 
-function createController(options: { readonly?: boolean; hasEditor?: boolean; preserveHostFocus?: boolean; embedRecentInteraction?: boolean; embedContains?: boolean; unitId?: string; currentSelectionUnitId?: string; embedRuntimeFocusCoordinator?: EmbedRuntimeFocusCoordinator; layoutProgress?: { reason: 'initial' | 'edit'; complete: boolean } | null } = {}) {
+function createController(options: { readonly?: boolean; hasEditor?: boolean; preserveHostFocus?: boolean; embedRecentInteraction?: boolean; embedContains?: boolean; unitId?: string; currentSelectionUnitId?: string; embedRuntimeFocusCoordinator?: EmbedRuntimeFocusCoordinator; layoutProgress?: { reason: 'initial' | 'edit'; complete: boolean; didPublishAnchor?: boolean } | null } = {}) {
     const refreshSelection$ = new Subject<any>();
     const textSelectionInner$ = new Subject<any>();
     const currentSkeleton$ = new Subject<any>();
@@ -217,6 +217,24 @@ describe('DocSelectionRenderController', () => {
 
         expect(docSelectionRenderService.removeAllRanges).not.toHaveBeenCalled();
         expect(docSelectionRenderService.addDocRanges).not.toHaveBeenCalled();
+
+        controller.dispose();
+    });
+
+    it('refreshes an editing caret after the edited page snapshot is published', () => {
+        const { controller, refreshSelection$, docSelectionRenderService } = createController({
+            layoutProgress: { reason: 'edit', complete: false, didPublishAnchor: true },
+        });
+        const docRanges = [{ startOffset: 9, endOffset: 9 }];
+
+        refreshSelection$.next({
+            unitId: 'doc-1',
+            docRanges,
+            isEditing: true,
+        });
+
+        expect(docSelectionRenderService.removeAllRanges).toHaveBeenCalledTimes(1);
+        expect(docSelectionRenderService.addDocRanges).toHaveBeenCalledWith(docRanges, true, undefined);
 
         controller.dispose();
     });

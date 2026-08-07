@@ -103,12 +103,15 @@ export class DocSelectionManagerService extends RxDisposable {
         return this._getTextRanges(params);
     }
 
-    refreshSelection(params: Nullable<IDocSelectionManagerSearchParam> = this._currentSelection) {
+    refreshSelection(
+        params: Nullable<IDocSelectionManagerSearchParam> = this._currentSelection,
+        preserveEditing = false
+    ) {
         if (params == null) {
             return;
         }
 
-        this._refresh(params);
+        this._refresh(params, preserveEditing);
     }
 
     // **Only used in test case** because this does not go through the render layer.
@@ -280,12 +283,12 @@ export class DocSelectionManagerService extends RxDisposable {
         return this._textSelectionInfo.get(unitId)?.get(subUnitId);
     }
 
-    private _refresh(param: IDocSelectionManagerSearchParam): void {
+    private _refresh(param: IDocSelectionManagerSearchParam, preserveEditing = false): void {
         const pendingSelection = this._getPendingDocRanges(param);
         if (pendingSelection != null) {
             this._refreshSelection$.next({
                 ...pendingSelection,
-                isEditing: false,
+                isEditing: preserveEditing && pendingSelection.isEditing,
             });
             return;
         }
@@ -296,7 +299,7 @@ export class DocSelectionManagerService extends RxDisposable {
             return;
         }
 
-        const { textRanges, rectRanges, options } = allTextSelectionInfo;
+        const { textRanges, rectRanges, isEditing, options } = allTextSelectionInfo;
 
         const docRanges = [...textRanges, ...rectRanges];
 
@@ -306,7 +309,7 @@ export class DocSelectionManagerService extends RxDisposable {
             unitId,
             subUnitId,
             docRanges,
-            isEditing: false,
+            isEditing: preserveEditing && isEditing,
             options,
         });
     }

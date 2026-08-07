@@ -339,7 +339,8 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
 
         const createCallbacks = (
             refreshIncompleteAnchorSelection: boolean,
-            refreshCompleteSelection: boolean
+            refreshCompleteSelection: boolean,
+            preserveEditingSelection: boolean
         ) => ({
             onProgress: (
                 progress: IDocumentLayoutProgress,
@@ -373,7 +374,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 if (progress.complete) {
                     this._docLayoutExecutorService.completeRecovery(unitId);
                     if (refreshCompleteSelection) {
-                        this._refreshPagePositionAndSelection();
+                        this._refreshPagePositionAndSelection(preserveEditingSelection);
                     } else {
                         this._refreshPagePosition();
                     }
@@ -387,7 +388,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                     // otherwise TextRange keeps drawing against the previous page objects until
                     // the background pass completes. Back-scroll deliberately ignores incomplete
                     // layouts, so this geometry refresh cannot move the user's viewport.
-                    this._textSelectionManagerService.refreshSelection();
+                    this._textSelectionManagerService.refreshSelection(undefined, preserveEditingSelection);
                 }
 
                 // Size and page translation belong to the same visual publication as
@@ -397,7 +398,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 this._context.components.get(DOCS_VIEW_KEY.BACKGROUND)?.makeDirty(true);
             },
         });
-        const mainThreadCallbacks = createCallbacks(true, true);
+        const mainThreadCallbacks = createCallbacks(true, true, !isInitialLayout);
         if (this._docLayoutExecutorService.getExecutor() == null) {
             this._layoutCoordinator.schedule(skeleton, options, mainThreadCallbacks);
             return;
@@ -417,7 +418,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 this._docLayoutExecutorService,
                 options,
                 protectedPageRange,
-                createCallbacks(false, isInitialLayout),
+                createCallbacks(false, true, !isInitialLayout),
                 (error: unknown) => {
                     if (allowRecovery) {
                         this._recoveryViewportAnchor = this._captureViewportAnchor(
@@ -773,13 +774,13 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         }));
     }
 
-    private _refreshPagePositionAndSelection() {
+    private _refreshPagePositionAndSelection(preserveEditing = false) {
         this._refreshPagePosition();
         if (this._isEditorRenderUnit()) {
             return;
         }
 
-        this._textSelectionManagerService.refreshSelection();
+        this._textSelectionManagerService.refreshSelection(undefined, preserveEditing);
     }
 
     private _refreshPagePosition() {
