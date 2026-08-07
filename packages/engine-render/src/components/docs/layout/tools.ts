@@ -355,12 +355,69 @@ export function getCharSpaceConfig(sectionBreakConfig: ISectionBreakConfig, para
     };
 }
 
+/**
+ * Reconciles visible glyph flow with the model's paragraph endpoint.
+ *
+ * Imported documents can contain non-rendering flow tokens between paragraphs.
+ * Counting only visible glyphs then shifts every following caret and hit-test
+ * offset. A complete paragraph provides a model-owned checkpoint from which its
+ * visible range can be derived without changing the layout algorithm.
+ */
+function getParagraphLogicalStartAnchors(pages: IDocumentSkeletonPage[]): Map<IDocumentSkeletonLine, number> {
+    const paragraphs = new Map<number, {
+        firstLine: IDocumentSkeletonLine;
+        glyphCount: number;
+        terminal?: string;
+    }>();
+
+    for (const page of pages) {
+        for (const section of page.sections) {
+            for (const column of section.columns) {
+                for (const line of column.lines) {
+                    const glyphCount = line.divides.reduce((divideCount, divide) =>
+                        divideCount + divide.glyphGroup.reduce((count, glyph) =>
+                            count + (glyph.glyphType === GlyphType.LIST ? 0 : glyph.count), 0), 0);
+                    const lastDivide = line.divides[line.divides.length - 1];
+                    const lastGlyph = lastDivide?.glyphGroup[lastDivide.glyphGroup.length - 1];
+                    const paragraph = paragraphs.get(line.paragraphIndex);
+                    paragraphs.set(line.paragraphIndex, {
+                        firstLine: paragraph?.firstLine ?? line,
+                        glyphCount: (paragraph?.glyphCount ?? 0) + glyphCount,
+                        terminal: lastGlyph?.raw ?? lastGlyph?.streamType,
+                    });
+                }
+            }
+        }
+    }
+
+    const anchors = new Map<IDocumentSkeletonLine, number>();
+    for (const [paragraphIndex, paragraph] of paragraphs) {
+        const { firstLine, glyphCount, terminal } = paragraph;
+        if (!firstLine.paragraphStart || paragraphIndex < 0) {
+            continue;
+        }
+
+        if (
+            terminal !== DataStreamTreeTokenType.PARAGRAPH &&
+            terminal !== DataStreamTreeTokenType.SECTION_BREAK &&
+            terminal !== DataStreamTreeTokenType.DOCS_END
+        ) {
+            continue;
+        }
+
+        anchors.set(firstLine, paragraphIndex - glyphCount + 1);
+    }
+
+    return anchors;
+}
+
 export function updateBlockIndex(
     pages: IDocumentSkeletonPage[],
     start: number = -1,
     documentCompatibilityPolicy?: IDocumentCompatibilityPolicy
 ) {
     let prePageStartIndex = start;
+    const paragraphLogicalStartAnchors = getParagraphLogicalStartAnchors(pages);
     // Real docs declare a classic/modern compatibility mode, so their measured layout column
     // width can be reused. Embedded editors keep the mode unspecified and must fall back to
     // content width; otherwise a sheet cell editor may stretch to the far edge of the canvas.
@@ -400,6 +457,10 @@ export function updateBlockIndex(
                         if (table) {
                             lineStartIndex = table.ed;
                         }
+                    }
+                    const paragraphLogicalStart = paragraphLogicalStartAnchors.get(line);
+                    if (paragraphLogicalStart != null) {
+                        lineStartIndex = Math.max(lineStartIndex, paragraphLogicalStart - 1);
                     }
 
                     if (line.type === LineType.BLOCK && divides.length === 0) {

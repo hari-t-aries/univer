@@ -40,8 +40,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     DocumentSkeletonPageType,
     GlyphType,
-    type IDocumentSkeletonDrawing,
-
     PageLayoutType,
 } from '../../../../basics/i-document-skeleton-cached';
 import { Vector2 } from '../../../../basics/vector2';
@@ -85,7 +83,7 @@ function completeIncrementalLayout(skeleton: DocumentSkeleton, anchor?: number) 
     return progress;
 }
 
-function createSkeletonDrawing(drawingId: string, unitId: string): IDocumentSkeletonDrawing {
+function createSkeletonDrawing(drawingId: string, unitId: string) {
     return {
         drawingId,
         aLeft: 0,
@@ -1384,6 +1382,145 @@ describe('doc skeleton', () => {
 
         skeleton.dispose();
         nextModel.dispose();
+        univer.dispose();
+    });
+
+    it('preserves logical offsets after explicit page breaks in a foreground interaction publication', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const pageBreak = DataStreamTreeTokenType.PAGE_BREAK;
+        const content = [
+            `First explicit page${pageBreak}`,
+            `Second explicit page${pageBreak}`,
+            `Third explicit page${pageBreak}`,
+            `Fourth explicit page${pageBreak}`,
+            'The target paragraph ends here.\r',
+        ].join('');
+        const initialModel = createDocumentModelWithStyle(content, {});
+        initialModel.updateDocumentDataPageSize(240, 260);
+        const viewModel = new DocumentViewModel(initialModel);
+        const skeleton = DocumentSkeleton.create(viewModel, localeService);
+        skeleton.calculate();
+
+        const initialBody = initialModel.getBody();
+        if (initialBody == null) {
+            throw new Error('Expected an initial document body');
+        }
+        const initialStream = initialBody.dataStream;
+        const insertionOffset = initialStream.indexOf('ends here') + 'ends here'.length;
+        const nextSnapshot = structuredClone(initialModel.getSnapshot());
+        if (nextSnapshot.body == null) {
+            throw new Error('Expected a cloned document body');
+        }
+        nextSnapshot.body.dataStream = `${initialStream.slice(0, insertionOffset)}Y${initialStream.slice(insertionOffset)}`;
+        for (const paragraph of nextSnapshot.body.paragraphs ?? []) {
+            if (paragraph.startIndex >= insertionOffset) {
+                paragraph.startIndex++;
+            }
+        }
+        const nextModel = new DocumentDataModel(nextSnapshot);
+        viewModel.reset(nextModel);
+
+        const priorityAnchor = insertionOffset + 1;
+        const generation = skeleton.startIncrementalLayout({
+            reason: 'edit',
+            anchor: insertionOffset,
+            priorityAnchor,
+            invalidation: {
+                oldStart: insertionOffset,
+                oldEnd: insertionOffset,
+                newEnd: priorityAnchor,
+            },
+            preserveInteractionWindow: true,
+        });
+        let progress = skeleton.stepIncrementalLayout(generation, 0);
+        for (let step = 0; step < 500 && !progress.anchorReady; step++) {
+            progress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+
+        expect(progress.anchorReady).toBe(true);
+        const position = skeleton.findNodePositionByCharIndex(priorityAnchor, true);
+        if (position == null) {
+            throw new Error('Expected a caret position for the foreground anchor');
+        }
+        expect(skeleton.findCharIndexByPosition(position)).toBe(priorityAnchor);
+        const skeletonData = skeleton.getSkeletonData();
+        if (skeletonData == null) {
+            throw new Error('Expected foreground skeleton data');
+        }
+        const targetGlyph = skeletonData.pages
+            .flatMap((page) => page.sections)
+            .flatMap((section) => section.columns)
+            .flatMap((column) => column.lines)
+            .flatMap((line) => line.divides)
+            .flatMap((divide) => divide.glyphGroup)
+            .find((glyph) => (glyph.raw ?? glyph.content) === 'Y');
+        if (targetGlyph == null) {
+            throw new Error('Expected the inserted glyph in the foreground skeleton');
+        }
+        const targetPosition = skeleton.findPositionByGlyph(targetGlyph, -1);
+        if (targetPosition == null) {
+            throw new Error('Expected a caret position for the inserted glyph');
+        }
+        expect(skeleton.findCharIndexByPosition({ ...targetPosition, isBack: false })).toBe(priorityAnchor);
+
+        skeleton.dispose();
+        nextModel.dispose();
+        univer.dispose();
+    });
+
+    it('preserves explicit page-break offsets when foreground layout restarts at the document start', () => {
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const pageBreak = DataStreamTreeTokenType.PAGE_BREAK;
+        const phrase = 'The target paragraph ends here.';
+        const content = [
+            `First explicit page${pageBreak}`,
+            `Second explicit page${pageBreak}`,
+            `Third explicit page${pageBreak}`,
+            `Fourth explicit page${pageBreak}`,
+            `${phrase}\r`,
+        ].join('');
+        const dataModel = createDocumentModelWithStyle(content, {});
+        dataModel.updateDocumentDataPageSize(240, 260);
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(dataModel), localeService);
+        skeleton.calculate();
+
+        const generation = skeleton.startIncrementalLayout({
+            reason: 'edit',
+            anchor: 0,
+            priorityAnchor: 0,
+        });
+        let progress = skeleton.stepIncrementalLayout(generation, 0);
+        for (let step = 0; step < 500 && progress.publishedPageCount < 5; step++) {
+            progress = skeleton.stepIncrementalLayout(generation, 0);
+        }
+
+        const expectedOffset = content.indexOf(phrase) + phrase.length;
+        const skeletonData = skeleton.getSkeletonData();
+        if (skeletonData == null) {
+            throw new Error('Expected foreground skeleton data');
+        }
+        const targetLine = skeletonData.pages
+            .flatMap((page) => page.sections)
+            .flatMap((section) => section.columns)
+            .flatMap((column) => column.lines)
+            .find((line) => line.divides
+                .flatMap((divide) => divide.glyphGroup)
+                .map((glyph) => glyph.raw ?? glyph.content)
+                .join('')
+                .includes(phrase));
+        if (targetLine == null) {
+            throw new Error('Expected the target paragraph in the foreground skeleton');
+        }
+        const targetText = targetLine.divides
+            .flatMap((divide) => divide.glyphGroup)
+            .map((glyph) => glyph.raw ?? glyph.content)
+            .join('');
+        expect(targetLine.st + targetText.indexOf(phrase) + phrase.length).toBe(expectedOffset);
+
+        skeleton.dispose();
+        dataModel.dispose();
         univer.dispose();
     });
 

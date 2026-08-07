@@ -258,6 +258,20 @@ describe('docs layout tools extra', () => {
         expect(columns.length).toBe(1);
     });
 
+    it('anchors a complete paragraph to its model paragraph index when hidden flow tokens create a gap', () => {
+        const { page, line1, divide1, divide2 } = createPageSkeleton();
+        line1.paragraphStart = true;
+        line1.paragraphIndex = 10;
+        const paragraphMark = divide2.glyphGroup[divide2.glyphGroup.length - 1];
+        paragraphMark.raw = DataStreamTreeTokenType.PARAGRAPH;
+        paragraphMark.streamType = DataStreamTreeTokenType.PARAGRAPH;
+
+        updateBlockIndex([page], -1);
+
+        expect(divide1.st).toBe(8);
+        expect(line1.ed).toBe(10);
+    });
+
     it('uses content width for unspecified editor documents when updating block indexes', () => {
         const { page, column } = createPageSkeleton();
 

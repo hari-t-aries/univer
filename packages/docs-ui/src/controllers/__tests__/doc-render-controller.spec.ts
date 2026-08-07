@@ -17,7 +17,7 @@
 // @vitest-environment jsdom
 
 import { DOCS_NORMAL_EDITOR_UNIT_ID_KEY, DocumentFlavor, type ICommandInfo, JSONX, PositionedObjectLayoutType } from '@univerjs/core';
-import { RichTextEditingMutation } from '@univerjs/docs';
+import { DocLayoutSessionStatus, RichTextEditingMutation } from '@univerjs/docs';
 import { Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCS_VIEW_KEY } from '../../basics/docs-view-key';
@@ -72,6 +72,13 @@ vi.mock('@univerjs/engine-render', async (importOriginal) => {
             this.fillColors = colors;
             return this;
         }
+
+        getOffsetConfig() {
+            return {
+                docsLeft: 0,
+                docsTop: 0,
+            };
+        }
     }
 
     return {
@@ -96,6 +103,24 @@ vi.mock('@univerjs/engine-render', async (importOriginal) => {
     };
 });
 
+vi.mock('../../services/selection/convert-text-range', () => ({
+    NodePositionConvertToCursor: class MockNodePositionConvertToCursor {
+        getRangePointData(position: { page?: number }) {
+            const top = (position.page ?? 0) * 900 + 120;
+            return {
+                borderBoxPointGroup: [],
+                contentBoxPointGroup: [[
+                    { x: 80, y: top },
+                    { x: 80, y: top },
+                    { x: 80, y: top + 20 },
+                    { x: 80, y: top + 20 },
+                ]],
+                cursorList: [],
+            };
+        }
+    },
+}));
+
 function createControllerFixture(options?: {
     documentFlavor?: DocumentFlavor;
     fitToWidth?: {
@@ -119,6 +144,7 @@ function createControllerFixture(options?: {
     }>;
     anchorPageType?: number;
     anchorPage?: number;
+    anchorPageAfterPublication?: number;
     activeRange?: {
         startOffset: number;
         endOffset: number;
@@ -130,6 +156,7 @@ function createControllerFixture(options?: {
     hasCompleteLayout?: boolean;
     initialSkeletonDataMissing?: boolean;
     useWorker?: boolean;
+    workerCompletes?: boolean;
     unitId?: string;
 }) {
     mockScrollBarProps.length = 0;
@@ -146,6 +173,7 @@ function createControllerFixture(options?: {
     }])];
     let didPublishAnchor = false;
     let skeletonDataReadCount = 0;
+    let publicationApplied = false;
     const skeleton = {
         calculate: vi.fn(),
         startIncrementalLayout: vi.fn(() => 1),
@@ -180,10 +208,15 @@ function createControllerFixture(options?: {
         cancelIncrementalLayout: vi.fn(),
         beginExternalLayout: vi.fn(),
         cancelExternalLayout: vi.fn(),
-        applyLayoutPublication: vi.fn(() => ({ didReplaceProtectedPages: false })),
+        applyLayoutPublication: vi.fn(() => {
+            publicationApplied = true;
+            return { didReplaceProtectedPages: false };
+        }),
         hasCompleteLayout: vi.fn(() => options?.hasCompleteLayout ?? true),
         findNodePositionByCharIndex: vi.fn(() => ({
-            page: options?.anchorPage ?? 0,
+            page: publicationApplied
+                ? options?.anchorPageAfterPublication ?? options?.anchorPage ?? 0
+                : options?.anchorPage ?? 0,
             pageType: options?.anchorPageType ?? 0,
         })),
         getSkeletonData: vi.fn(() => {
@@ -223,6 +256,12 @@ function createControllerFixture(options?: {
         viewportScrollX: 48,
         viewportScrollY: 12_800,
         scrollByViewportDeltaVal: vi.fn(),
+        calcViewportInfo: vi.fn(() => ({
+            viewBound: {
+                left: 0,
+                top: 0,
+            },
+        })),
     };
     const context = {
         unitId,
@@ -294,7 +333,37 @@ function createControllerFixture(options?: {
         getExecutorStatus: vi.fn(() => ({ state: 'active' })),
         recoverExecutor: vi.fn(() => Promise.resolve()),
         completeRecovery: vi.fn(),
-        startLayout: vi.fn(() => new Promise(() => {})),
+        startLayout: vi.fn((identity) => options?.workerCompletes
+            ? Promise.resolve({
+                status: DocLayoutSessionStatus.ACCEPTED,
+                step: {
+                    ...identity,
+                    modelRevision: 1,
+                    metricsRevision: 1,
+                    publication: { pages: [] },
+                    progress: {
+                        generation: 2,
+                        publicationRevision: 1,
+                        didPublish: true,
+                        didPublishAnchor: true,
+                        publishedPageCount: 20,
+                        reason: 'edit',
+                        mode: 'paginated',
+                        complete: true,
+                        cancelled: false,
+                        anchorReady: true,
+                        laidOutThrough: 20_000,
+                        pageCount: 20,
+                        processedBlockCount: 100,
+                        totalBlockCount: 100,
+                        estimatedPageCount: 20,
+                        estimatedHeight: 18_000,
+                        elapsedTime: 20,
+                        maxBlockDuration: 3,
+                    },
+                },
+            })
+            : new Promise(() => {})),
         stepLayout: vi.fn(),
         publishBacklog: vi.fn(),
         cancelLayout: vi.fn(() => Promise.resolve()),
@@ -641,6 +710,62 @@ describe('doc render controller', () => {
             foregroundPageCount: 5,
             foregroundBudgetMs: 28,
             preserveInteractionWindow: true,
+        });
+
+        controller.dispose();
+    });
+
+    it('keeps the caret at the same viewport offset when a remote edit moves it to a later page', async () => {
+        const { commandCallbacks, controller, viewport } = createControllerFixture({
+            useWorker: true,
+            workerCompletes: true,
+            anchorPage: 1,
+            anchorPageAfterPublication: 3,
+            activeRange: {
+                startOffset: 9_000,
+                endOffset: 9_000,
+                isActive: true,
+            },
+            pages: Array.from({ length: 20 }, () => ({
+                pageWidth: 640,
+                pageHeight: 900,
+                skeDrawings: new Map(),
+                skeTables: new Map(),
+            })),
+            layoutProgress: Array.from({ length: 5 }, (_, pageIndex) => ({
+                complete: false,
+                anchorReady: true,
+                didPublishAnchor: pageIndex === 0,
+                elapsedTime: 1,
+                pageCount: 20,
+                publishedPageCount: pageIndex + 2,
+            })),
+        });
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                isSync: true,
+                textRanges: null,
+                actions: ['body', {
+                    et: 'text-x',
+                    e: [
+                        { t: 'r', len: 10 },
+                        { t: 'i', len: 1, body: { dataStream: 'B' } },
+                    ],
+                }],
+            },
+        } satisfies ICommandInfo);
+
+        for (let pageIndex = 0; pageIndex < 5; pageIndex++) {
+            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 180));
+
+        expect(viewport.scrollByViewportDeltaVal).toHaveBeenCalledWith({
+            viewportScrollX: 0,
+            viewportScrollY: 1_800,
         });
 
         controller.dispose();

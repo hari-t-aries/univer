@@ -188,6 +188,79 @@ describe('worker document layout session', () => {
         localeService.dispose();
     });
 
+    it('preserves logical offsets across sequential page publications with explicit page breaks', () => {
+        vi.stubGlobal('document', undefined);
+        vi.stubGlobal('OffscreenCanvas', class {
+            getContext() {
+                return {
+                    font: '',
+                    textBaseline: 'alphabetic',
+                    measureText(content: string) {
+                        return {
+                            width: content.length * 7,
+                            fontBoundingBoxAscent: 9,
+                            fontBoundingBoxDescent: 3,
+                            actualBoundingBoxAscent: 8,
+                            actualBoundingBoxDescent: 2,
+                        };
+                    },
+                };
+            }
+        });
+
+        const pageBreak = DataStreamTreeTokenType.PAGE_BREAK;
+        const phrase = 'The target sentence ends here.';
+        const content = [
+            `First explicit page${pageBreak}`,
+            `Second explicit page${pageBreak}`,
+            `Third explicit page${pageBreak}`,
+            `Fourth explicit page${pageBreak}`,
+            `${phrase}\r`,
+        ].join('');
+        const dataModel = createDocumentModelWithStyle(content, {});
+        dataModel.updateDocumentStyle({ documentFlavor: DocumentFlavor.TRADITIONAL });
+        dataModel.updateDocumentDataPageSize(240, 180);
+        const localeService = new LocaleService();
+        const session = new DocumentLayoutSession(dataModel, localeService);
+        const targetModel = new DocumentDataModel(structuredClone(dataModel.getSnapshot()));
+        const targetSkeleton = DocumentSkeleton.create(new DocumentViewModel(targetModel), new LocaleService());
+        const synchronousModel = new DocumentDataModel(structuredClone(dataModel.getSnapshot()));
+        const synchronousSkeleton = DocumentSkeleton.create(new DocumentViewModel(synchronousModel), new LocaleService());
+        synchronousSkeleton.calculate();
+        targetSkeleton.beginExternalLayout({ reason: 'initial' });
+
+        const generation = session.start({ reason: 'initial' });
+        let result = session.step(generation, 0);
+        for (let step = 0; step < 1_000; step++) {
+            if (result.publication != null) {
+                targetSkeleton.applyLayoutPublication(structuredClone(result.publication), result.progress);
+            }
+            if (result.progress.complete) {
+                break;
+            }
+            result = session.step(generation, 0);
+        }
+
+        expect(result.progress).toMatchObject({ complete: true, cancelled: false });
+        expect(normalizeSkeleton(targetSkeleton.getSkeletonData())).toEqual(
+            normalizeSkeleton(synchronousSkeleton.getSkeletonData())
+        );
+        const expectedOffset = content.indexOf(phrase) + phrase.length;
+        const targetPosition = targetSkeleton.findNodePositionByCharIndex(expectedOffset, true);
+        if (targetPosition == null) {
+            throw new Error('Expected the published Worker skeleton to resolve the target offset');
+        }
+        expect(targetSkeleton.findCharIndexByPosition(targetPosition)).toBe(expectedOffset);
+
+        session.dispose();
+        targetSkeleton.dispose();
+        synchronousSkeleton.dispose();
+        dataModel.dispose();
+        targetModel.dispose();
+        synchronousModel.dispose();
+        localeService.dispose();
+    });
+
     it('keeps an interactive page mounted until the complete Worker layout is adopted atomically', () => {
         vi.stubGlobal('document', undefined);
         vi.stubGlobal('OffscreenCanvas', class {
