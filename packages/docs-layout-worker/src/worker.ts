@@ -268,7 +268,7 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
     }
 
     dispose(): void {
-        for (const unitId of [...this._sessions.keys()]) {
+        for (const unitId of this._sessions.keys()) {
             this._disposeSession(unitId);
         }
     }
