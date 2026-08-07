@@ -540,6 +540,30 @@ function getFirstBodyFlowCharIndex(page: IDocumentSkeletonPage): number {
     return page.st;
 }
 
+function getLastBodyFlowCharIndex(page: IDocumentSkeletonPage): number {
+    for (const section of [...page.sections].reverse()) {
+        for (const column of [...section.columns].reverse()) {
+            for (const line of [...column.lines].reverse()) {
+                for (const divide of [...line.divides].reverse()) {
+                    let charIndex = divide.st;
+                    let lastAddressableIndex: number | null = null;
+                    for (const glyph of divide.glyphGroup) {
+                        if (isHitTestAddressableGlyph(glyph)) {
+                            lastAddressableIndex = charIndex + Math.max(1, glyph.count) - 1;
+                        }
+                        charIndex += glyph.count;
+                    }
+                    if (lastAddressableIndex != null) {
+                        return lastAddressableIndex;
+                    }
+                }
+            }
+        }
+    }
+
+    return page.ed;
+}
+
 function resolveMostSpecificPageByCharIndex(page: IDocumentSkeletonPage, charIndex: number): IDocumentSkeletonPage {
     for (const table of page.skeTables?.values() ?? []) {
         for (const row of table.rows) {
@@ -752,9 +776,12 @@ export class DocumentSkeleton extends Skeleton {
         const priorityPageIndex = priorityPageAnchor == null || previousSkeleton == null
             ? -1
             : this._findBodyPageIndex(previousSkeleton.pages, priorityPageAnchor);
-        const previousPriorityPageEnd = priorityPageIndex < 0
+        const previousPriorityPage = priorityPageIndex < 0
             ? null
-            : previousSkeleton?.pages[priorityPageIndex]?.ed ?? null;
+            : previousSkeleton?.pages[priorityPageIndex] ?? null;
+        const previousPriorityPageEnd = previousPriorityPage == null
+            ? null
+            : getLastBodyFlowCharIndex(previousPriorityPage);
         const priorityPageEnd = previousPriorityPageEnd == null
             ? null
             : previousPriorityPageEnd + (
@@ -882,7 +909,9 @@ export class DocumentSkeleton extends Skeleton {
                 anchor >= child.startIndex &&
                 anchor <= child.endIndex
         );
-        if (hasEarlierOverlappingRange && !anchorBlockOwnsTable) {
+        const canResumePlainParagraph = blocks[anchorBlockIndex].block.nodeType === DataStreamTreeNodeType.PARAGRAPH &&
+            blocks[anchorBlockIndex].block.children.length === 0;
+        if (hasEarlierOverlappingRange && !anchorBlockOwnsTable && !canResumePlainParagraph) {
             return {
                 ctx,
                 sectionIndex: 0,

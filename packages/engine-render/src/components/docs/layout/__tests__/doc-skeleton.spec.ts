@@ -1566,7 +1566,7 @@ describe('doc skeleton', () => {
         univer.dispose();
     });
 
-    it('falls back to a cooperative full rebuild when aggregate page ranges overlap the anchor', () => {
+    it('reuses a plain-paragraph checkpoint when only aggregate page ranges overlap the anchor', () => {
         const univer = new Univer();
         const localeService = univer.__getInjector().get(LocaleService);
         const content = Array.from(
@@ -1585,6 +1585,7 @@ describe('doc skeleton', () => {
         const previousFirstPage = initialPages[0];
         initialPages[0].ed = anchorPage.ed;
         anchorPage.st = initialPages[0].st;
+        anchorPage.ed = content.length - 1;
 
         const generation = skeleton.startIncrementalLayout({ anchor });
         let progress = skeleton.stepIncrementalLayout(generation, 0);
@@ -1594,7 +1595,8 @@ describe('doc skeleton', () => {
         const rebuiltPages = skeleton.getSkeletonData()?.pages ?? [];
 
         expect(progress.anchorReady).toBe(true);
-        expect(rebuiltPages[0]).not.toBe(previousFirstPage);
+        expect(progress.laidOutThrough).toBeLessThan(content.length - 1);
+        expect(rebuiltPages[0]).toBe(previousFirstPage);
 
         skeleton.dispose();
         univer.dispose();
