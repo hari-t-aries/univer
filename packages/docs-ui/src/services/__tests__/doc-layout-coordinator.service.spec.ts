@@ -171,7 +171,7 @@ describe('DocLayoutCoordinatorService', () => {
         coordinator.dispose();
     });
 
-    it('resumes an edited document tail after one cooperative yield', () => {
+    it('resumes an edited document tail after the input quiet period', () => {
         const requestIdle = vi.fn((callback: IdleRequestCallback) =>
             window.setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 10 }), 0));
         vi.stubGlobal('requestIdleCallback', requestIdle);
@@ -186,7 +186,7 @@ describe('DocLayoutCoordinatorService', () => {
 
         coordinator.schedule(skeleton, { reason: 'edit', anchor: 100 }, { onProgress: vi.fn() });
 
-        vi.advanceTimersByTime(3);
+        vi.advanceTimersByTime(119);
         expect(requestIdle).not.toHaveBeenCalled();
         vi.advanceTimersByTime(1);
         expect(requestIdle).toHaveBeenCalledTimes(1);

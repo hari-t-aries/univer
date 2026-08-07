@@ -31,6 +31,7 @@ const WORKER_FOREGROUND_BUDGET_MS = 32;
 const BACKGROUND_BUDGET_MS = 12;
 const BACKGROUND_YIELD_MS = 4;
 const BACKGROUND_RESUME_DELAY_MS = 4;
+const EDIT_BACKGROUND_RESUME_DELAY_MS = 120;
 let docLayoutMountSequence = 0;
 
 interface IInputPendingSchedulingHost {
@@ -65,8 +66,13 @@ export interface IDocLayoutCoordinatorCallbacks {
 
 interface IScheduledLayoutBase {
     callbacks: IDocLayoutCoordinatorCallbacks;
+    backgroundResumeDelayMs: number;
     nextBackgroundDelayMs: number;
     anchorReady: boolean;
+}
+
+function getBackgroundResumeDelay(reason: DocumentLayoutReason): number {
+    return reason === 'edit' ? EDIT_BACKGROUND_RESUME_DELAY_MS : BACKGROUND_RESUME_DELAY_MS;
 }
 
 interface IScheduledMainThreadLayout extends IScheduledLayoutBase {
@@ -139,12 +145,14 @@ export class DocLayoutCoordinatorService extends Disposable {
         this.cancel();
 
         const generation = skeleton.startIncrementalLayout(options);
+        const backgroundResumeDelayMs = getBackgroundResumeDelay(options.reason);
         this._scheduledLayout = {
             executor: 'main-thread',
             skeleton,
             generation,
             callbacks,
-            nextBackgroundDelayMs: BACKGROUND_RESUME_DELAY_MS,
+            backgroundResumeDelayMs,
+            nextBackgroundDelayMs: backgroundResumeDelayMs,
             anchorReady: false,
         };
         // The mutation queues its new logical selection in the same task. Begin the
@@ -193,6 +201,7 @@ export class DocLayoutCoordinatorService extends Disposable {
             viewportEpoch,
         };
         skeleton.beginExternalLayout(options);
+        const backgroundResumeDelayMs = getBackgroundResumeDelay(options.reason);
         this._scheduledLayout = {
             executor: 'worker',
             unitId,
@@ -207,7 +216,8 @@ export class DocLayoutCoordinatorService extends Disposable {
             metricsRevision: null,
             callbacks,
             onError,
-            nextBackgroundDelayMs: BACKGROUND_RESUME_DELAY_MS,
+            backgroundResumeDelayMs,
+            nextBackgroundDelayMs: backgroundResumeDelayMs,
             anchorReady: false,
         };
         // Posting a Worker request is non-blocking, so start the synchronized
@@ -222,7 +232,7 @@ export class DocLayoutCoordinatorService extends Disposable {
             return;
         }
 
-        scheduledLayout.nextBackgroundDelayMs = BACKGROUND_RESUME_DELAY_MS;
+        scheduledLayout.nextBackgroundDelayMs = scheduledLayout.backgroundResumeDelayMs;
         this._cancelCallbacks();
         this._scheduleBackground();
     }
