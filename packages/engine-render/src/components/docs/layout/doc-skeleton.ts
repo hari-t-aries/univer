@@ -203,14 +203,20 @@ function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkelet
                         divides: [],
                         parent: column,
                     };
-                    line.divides = sourceLine.divides.map((sourceDivide): IDocumentSkeletonDivide =>
-                        ({
+                    line.divides = sourceLine.divides.map((sourceDivide): IDocumentSkeletonDivide => {
+                        const divide: IDocumentSkeletonDivide = {
                             ...sourceDivide,
-                            // Glyph measurement is immutable after shaping. Sharing it avoids copying
-                            // large drawing/image payloads reachable from the active layout graph.
-                            glyphGroup: sourceDivide.glyphGroup,
+                            glyphGroup: [],
                             parent: line,
+                        };
+                        // Published flow nodes own a separate parent graph. Clone glyph containers
+                        // so selection hit testing resolves positions against the published page.
+                        divide.glyphGroup = sourceDivide.glyphGroup.map((glyph) => ({
+                            ...glyph,
+                            parent: divide,
                         }));
+                        return divide;
+                    });
                     return line;
                 });
                 return column;

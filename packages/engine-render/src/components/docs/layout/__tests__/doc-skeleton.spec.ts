@@ -1545,6 +1545,18 @@ describe('doc skeleton', () => {
             ed: initialPages[anchorPageIndex].ed,
             height: initialPages[anchorPageIndex].height,
         });
+        const publishedAnchorPage = skeleton.getSkeletonData()?.pages[anchorPageIndex];
+        const publishedGlyph = publishedAnchorPage?.sections[0]?.columns[0]?.lines[0]?.divides[0]?.glyphGroup[0];
+        if (publishedGlyph == null) {
+            throw new Error('Expected the foreground publication to contain an addressable glyph.');
+        }
+        const publishedPosition = skeleton.findPositionByGlyph(publishedGlyph, -1);
+        if (publishedPosition == null) {
+            throw new Error('Expected the foreground glyph to resolve to a node position.');
+        }
+        expect(publishedPosition.page).toBe(anchorPageIndex);
+        expect(publishedPosition.path).toEqual(['pages', anchorPageIndex]);
+        expect(skeleton.findCharIndexByPosition({ ...publishedPosition, isBack: true })).toBeTypeOf('number');
         expect(skeleton.getSkeletonData()?.pages[anchorPageIndex + 1]).toMatchObject({
             isLayoutPlaceholder: true,
             sections: [],
