@@ -36,6 +36,7 @@ import type { IDocsCustomBlockRenderViewport } from '../custom-block-render-view
 import type { DocumentViewModel } from '../view-model/document-view-model';
 import type { ISlicedTableSkeletonBuildState, ITableSkeletonBuildState } from './block/table';
 import type { IDocumentLayoutGeometryPublication } from './document-layout-publication';
+import type { DocumentLayoutMode, DocumentLayoutReason, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from './document-layout-types';
 import type { IDocumentPaginationMetrics, ILayoutContext } from './tools';
 import { DataStreamTreeNodeType, DataStreamTreeTokenType, DocumentFlavor, PRESET_LIST_TYPE, SectionType, Skeleton } from '@univerjs/core';
 import { Subject } from 'rxjs';
@@ -109,43 +110,9 @@ export enum DocumentSkeletonState {
     INVALID = 'invalid',
 }
 
-export type DocumentLayoutMode = 'paginated' | 'continuous';
-export type DocumentLayoutReason = 'initial' | 'edit';
-
 export interface IDocumentCustomBlockPresentationRefreshResult {
     didRefresh: boolean;
     requiresLayout: boolean;
-}
-
-export interface IDocumentLayoutInvalidation {
-    /** First offset changed in the pre-mutation document. */
-    oldStart: number;
-    /** Exclusive end of the changed range in the pre-mutation document. */
-    oldEnd: number;
-    /** Exclusive end of the changed range in the post-mutation document. */
-    newEnd: number;
-}
-
-export interface IDocumentLayoutProgress {
-    generation: number;
-    publicationRevision: number;
-    didPublish: boolean;
-    /** The publication atomically replaced the page containing the edit anchor. */
-    didPublishAnchor: boolean;
-    publishedPageCount: number;
-    reason: DocumentLayoutReason;
-    mode: DocumentLayoutMode;
-    complete: boolean;
-    cancelled: boolean;
-    anchorReady: boolean;
-    laidOutThrough: number;
-    pageCount: number;
-    processedBlockCount: number;
-    totalBlockCount: number;
-    estimatedPageCount: number;
-    estimatedHeight: number;
-    elapsedTime: number;
-    maxBlockDuration: number;
 }
 
 interface IIncrementalLayoutState {

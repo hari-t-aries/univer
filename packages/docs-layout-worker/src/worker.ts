@@ -14,10 +14,23 @@
  * limitations under the License.
  */
 
-import type { IDocLayoutCancelRequest, IDocLayoutCreateSessionRequest, IDocLayoutDisposeMountRequest, IDocLayoutDisposeSessionRequest, IDocLayoutMountIdentity, IDocLayoutStartRequest, IDocLayoutStartResult, IDocLayoutStepRequest, IDocLayoutStepResult } from '@univerjs/docs/layout-executor';
+import type {
+    IDocLayoutCancelRequest,
+    IDocLayoutCreateSessionRequest,
+    IDocLayoutDisposeMountRequest,
+    IDocLayoutDisposeSessionRequest,
+    IDocLayoutMountIdentity,
+    IDocLayoutStartRequest,
+    IDocLayoutStartResult,
+    IDocLayoutStepRequest,
+    IDocLayoutStepResult,
+} from '@univerjs/docs/layout-executor';
 import type { IDocsCustomBlockRenderViewport } from '@univerjs/engine-render';
 import type { IMessageProtocol } from '@univerjs/rpc';
-import type { IDocsLayoutWorkerCapabilities, IDocsLayoutWorkerRuntime } from './protocol';
+import type {
+    IDocsLayoutWorkerCapabilities,
+    IDocsLayoutWorkerRuntime,
+} from './protocol';
 import { DocumentDataModel, LocaleService } from '@univerjs/core';
 import {
     DocLayoutExecutorType,
@@ -27,7 +40,10 @@ import { FontCache, setDocsCustomBlockRenderViewportProvider } from '@univerjs/e
 import { DocumentLayoutSession } from '@univerjs/engine-render/worker-layout';
 import { ChannelService, fromModule } from '@univerjs/rpc';
 import { Observable, shareReplay } from 'rxjs';
-import { DOCS_LAYOUT_WORKER_CHANNEL, DOCS_LAYOUT_WORKER_PROTOCOL_VERSION } from './protocol';
+import {
+    DOCS_LAYOUT_WORKER_CHANNEL,
+    DOCS_LAYOUT_WORKER_PROTOCOL_VERSION,
+} from './protocol';
 
 const FONT_PROBE_CONTENT = 'Univer 文档 Worker 0123456789';
 const FONT_PROBE_STYLE = '16px Arial';

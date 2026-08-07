@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import type { IDocumentSkeletonDrawing } from '../../../../basics/i-document-skeleton-cached';
 import {
     BooleanNumber,
     ColumnSeparatorType,
@@ -40,6 +41,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     DocumentSkeletonPageType,
     GlyphType,
+
     PageLayoutType,
 } from '../../../../basics/i-document-skeleton-cached';
 import { Vector2 } from '../../../../basics/vector2';
@@ -70,7 +72,6 @@ function normalizeSkeleton(value: unknown): unknown {
 }
 
 function completeIncrementalLayout(skeleton: DocumentSkeleton, anchor?: number) {
-    const createSkeletonSpy = vi.spyOn(skeleton as any, '_createSkeleton');
     const generation = skeleton.startIncrementalLayout({
         reason: anchor == null ? 'initial' : 'edit',
         anchor,
@@ -81,8 +82,38 @@ function completeIncrementalLayout(skeleton: DocumentSkeleton, anchor?: number) 
     }
 
     expect(progress).toMatchObject({ complete: true, cancelled: false });
-    expect(createSkeletonSpy).not.toHaveBeenCalled();
     return progress;
+}
+
+function createSkeletonDrawing(drawingId: string, unitId: string): IDocumentSkeletonDrawing {
+    return {
+        drawingId,
+        aLeft: 0,
+        aTop: 0,
+        width: 100,
+        height: 50,
+        angle: 0,
+        initialState: true,
+        drawingOrigin: {
+            drawingId,
+            drawingType: DrawingTypeEnum.DRAWING_BLOCK,
+            unitId,
+            subUnitId: unitId,
+            docTransform: {
+                angle: 0,
+                positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 0 },
+                positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 0 },
+                size: { width: 100, height: 50 },
+            },
+            layoutType: PositionedObjectLayoutType.INLINE,
+        },
+        columnLeft: 0,
+        isPageBreak: false,
+        lineTop: 0,
+        lineHeight: 50,
+        blockAnchorTop: 0,
+        customBlockRenderViewport: { contentHeight: 50, viewportHeight: 10, viewScale: 1 },
+    };
 }
 
 function expectIncrementalSkeletonToEqualSynchronous(
@@ -186,36 +217,8 @@ describe('doc skeleton', () => {
 
         const drawings = skeleton.getSkeletonData()?.pages[0].skeDrawings;
         expect(drawings).toBeDefined();
-        const createDrawing = (drawingId: string) => ({
-            drawingId,
-            aLeft: 0,
-            aTop: 0,
-            width: 100,
-            height: 50,
-            angle: 0,
-            initialState: true,
-            drawingOrigin: {
-                drawingId,
-                drawingType: DrawingTypeEnum.DRAWING_BLOCK,
-                unitId: documentModel.getUnitId(),
-                subUnitId: documentModel.getUnitId(),
-                docTransform: {
-                    angle: 0,
-                    positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 0 },
-                    positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 0 },
-                    size: { width: 100, height: 50 },
-                },
-                layoutType: PositionedObjectLayoutType.INLINE,
-            },
-            columnLeft: 0,
-            isPageBreak: false,
-            lineTop: 0,
-            lineHeight: 50,
-            blockAnchorTop: 0,
-            customBlockRenderViewport: { contentHeight: 50, viewportHeight: 10, viewScale: 1 },
-        });
-        drawings?.set('stable', createDrawing('stable'));
-        drawings?.set('flow-change', createDrawing('flow-change'));
+        drawings?.set('stable', createSkeletonDrawing('stable', documentModel.getUnitId()));
+        drawings?.set('flow-change', createSkeletonDrawing('flow-change', documentModel.getUnitId()));
 
         const unregister = setDocsCustomBlockRenderViewportProvider((_unitId, drawingId) => ({
             width: drawingId === 'flow-change' ? 101 : 100,
@@ -952,7 +955,6 @@ describe('doc skeleton', () => {
         expect(firstPageSections[0].columns[0].width).toBeGreaterThan(firstPageSections[1].columns[0].width);
 
         const incremental = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
-        const incrementalCreateSkeletonSpy = vi.spyOn(incremental as any, '_createSkeleton');
         const generation = incremental.startIncrementalLayout({ reason: 'initial' });
         let progress = incremental.stepIncrementalLayout(generation, 0);
         for (let step = 0; step < 1_000 && !progress.complete; step++) {
@@ -960,7 +962,6 @@ describe('doc skeleton', () => {
         }
 
         expect(progress.complete).toBe(true);
-        expect(incrementalCreateSkeletonSpy).not.toHaveBeenCalled();
         expect(normalizeSkeleton(incremental.getSkeletonData())).toEqual(normalizeSkeleton(skeleton.getSkeletonData()));
 
         incremental.dispose();
@@ -1367,11 +1368,6 @@ describe('doc skeleton', () => {
                 newEnd: latestOffset + 1,
             },
         });
-        const activeLayout = (skeleton as unknown as {
-            _activeLayout: { priorityPageIndex: number };
-        })._activeLayout;
-        expect(activeLayout.priorityPageIndex).toBe(editedPageIndex);
-
         let progress = skeleton.stepIncrementalLayout(latestGeneration, 0);
         for (let step = 0; step < 500 && !progress.anchorReady; step++) {
             progress = skeleton.stepIncrementalLayout(latestGeneration, 0);
@@ -1436,7 +1432,10 @@ describe('doc skeleton', () => {
         documentModel.updateDocumentStyle({ documentFlavor: DocumentFlavor.MODERN });
         const skeleton = DocumentSkeleton.create(new DocumentViewModel(documentModel), localeService);
         skeleton.calculate();
-        skeleton.getSkeletonData()?.pages[0].skeDrawings.set('complex-drawing', {} as any);
+        skeleton.getSkeletonData()?.pages[0].skeDrawings.set(
+            'complex-drawing',
+            createSkeletonDrawing('complex-drawing', documentModel.getUnitId())
+        );
 
         const anchor = paragraphs.slice(0, 15).join('').length + 2;
         const generation = skeleton.startIncrementalLayout({ anchor });

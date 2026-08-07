@@ -15,7 +15,8 @@
  */
 
 import type { IDocLayoutMountIdentity, IDocLayoutStartResult } from '@univerjs/docs/layout-executor';
-import type { DocumentSkeleton, IDocumentLayoutProgress } from '@univerjs/engine-render';
+import type { IDocumentLayoutProgress } from '@univerjs/engine-render/layout-types';
+import type { DocumentLayoutSchedulingSkeleton } from '../doc-layout-coordinator.service';
 import { DocLayoutSessionStatus } from '@univerjs/docs/layout-executor';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocLayoutCoordinatorService } from '../doc-layout-coordinator.service';
@@ -48,11 +49,11 @@ describe('DocLayoutCoordinatorService', () => {
     beforeEach(() => {
         vi.useFakeTimers();
         vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
-            setTimeout(() => callback(performance.now()), 0) as unknown as number);
-        vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id));
+            window.setTimeout(() => callback(performance.now()), 0));
+        vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id));
         vi.stubGlobal('requestIdleCallback', (callback: IdleRequestCallback) =>
-            setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 10 }), 0) as unknown as number);
-        vi.stubGlobal('cancelIdleCallback', (id: number) => clearTimeout(id));
+            window.setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 10 }), 0));
+        vi.stubGlobal('cancelIdleCallback', (id: number) => window.clearTimeout(id));
     });
 
     afterEach(() => {
@@ -70,7 +71,7 @@ describe('DocLayoutCoordinatorService', () => {
             startIncrementalLayout: vi.fn(() => 1),
             stepIncrementalLayout: vi.fn(() => steps.shift()!),
             cancelIncrementalLayout: vi.fn(),
-        } as unknown as DocumentSkeleton;
+        } satisfies DocumentLayoutSchedulingSkeleton;
         const onProgress = vi.fn();
         const onComplete = vi.fn();
         const coordinator = new DocLayoutCoordinatorService();
@@ -93,7 +94,7 @@ describe('DocLayoutCoordinatorService', () => {
                 .mockReturnValueOnce(createProgress({ generation: 1 }))
                 .mockReturnValueOnce(createProgress({ generation: 2, complete: true, anchorReady: true })),
             cancelIncrementalLayout: vi.fn(),
-        } as unknown as DocumentSkeleton;
+        } satisfies DocumentLayoutSchedulingSkeleton;
         const coordinator = new DocLayoutCoordinatorService();
 
         coordinator.schedule(skeleton, { reason: 'edit', anchor: 10 }, { onProgress: vi.fn() });
@@ -107,7 +108,7 @@ describe('DocLayoutCoordinatorService', () => {
 
     it('crosses a timer boundary before chaining background idle work', () => {
         const requestIdle = vi.fn((callback: IdleRequestCallback) =>
-            setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 10 }), 0) as unknown as number);
+            window.setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 10 }), 0));
         vi.stubGlobal('requestIdleCallback', requestIdle);
         const skeleton = {
             startIncrementalLayout: vi.fn(() => 1),
@@ -115,7 +116,7 @@ describe('DocLayoutCoordinatorService', () => {
                 .mockReturnValueOnce(createProgress({ anchorReady: true }))
                 .mockReturnValueOnce(createProgress({ anchorReady: true, complete: true })),
             cancelIncrementalLayout: vi.fn(),
-        } as unknown as DocumentSkeleton;
+        } satisfies DocumentLayoutSchedulingSkeleton;
         const coordinator = new DocLayoutCoordinatorService();
 
         coordinator.schedule(skeleton, { reason: 'initial' }, { onProgress: vi.fn() });
@@ -156,7 +157,7 @@ describe('DocLayoutCoordinatorService', () => {
                 publishedPageCount: 3,
             })),
             cancelIncrementalLayout: vi.fn(),
-        } as unknown as DocumentSkeleton;
+        } satisfies DocumentLayoutSchedulingSkeleton;
         const publications: number[] = [];
         const coordinator = new DocLayoutCoordinatorService();
 
@@ -172,7 +173,7 @@ describe('DocLayoutCoordinatorService', () => {
 
     it('resumes an edited document tail after one cooperative yield', () => {
         const requestIdle = vi.fn((callback: IdleRequestCallback) =>
-            setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 10 }), 0) as unknown as number);
+            window.setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 10 }), 0));
         vi.stubGlobal('requestIdleCallback', requestIdle);
         const skeleton = {
             startIncrementalLayout: vi.fn(() => 1),
@@ -180,7 +181,7 @@ describe('DocLayoutCoordinatorService', () => {
                 .mockReturnValueOnce(createProgress({ anchorReady: true }))
                 .mockReturnValueOnce(createProgress({ anchorReady: true, complete: true })),
             cancelIncrementalLayout: vi.fn(),
-        } as unknown as DocumentSkeleton;
+        } satisfies DocumentLayoutSchedulingSkeleton;
         const coordinator = new DocLayoutCoordinatorService();
 
         coordinator.schedule(skeleton, { reason: 'edit', anchor: 100 }, { onProgress: vi.fn() });
@@ -196,7 +197,7 @@ describe('DocLayoutCoordinatorService', () => {
 
     it('defers an active background tail when the user interacts', () => {
         const requestIdle = vi.fn((callback: IdleRequestCallback) =>
-            setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 10 }), 0) as unknown as number);
+            window.setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 10 }), 0));
         vi.stubGlobal('requestIdleCallback', requestIdle);
         const skeleton = {
             startIncrementalLayout: vi.fn(() => 1),
@@ -204,7 +205,7 @@ describe('DocLayoutCoordinatorService', () => {
                 .mockReturnValueOnce(createProgress({ anchorReady: true }))
                 .mockReturnValueOnce(createProgress({ anchorReady: true, complete: true })),
             cancelIncrementalLayout: vi.fn(),
-        } as unknown as DocumentSkeleton;
+        } satisfies DocumentLayoutSchedulingSkeleton;
         const coordinator = new DocLayoutCoordinatorService();
 
         coordinator.schedule(skeleton, { reason: 'initial' }, { onProgress: vi.fn() });
@@ -221,7 +222,7 @@ describe('DocLayoutCoordinatorService', () => {
 
     it('keeps an external presentation barrier until Worker pages are published', async () => {
         const requestAnimationFrameSpy = vi.fn((callback: FrameRequestCallback) =>
-            setTimeout(() => callback(performance.now()), 0) as unknown as number);
+            window.setTimeout(() => callback(performance.now()), 0));
         vi.stubGlobal('requestAnimationFrame', requestAnimationFrameSpy);
         const firstProgress = createProgress({
             generation: 7,

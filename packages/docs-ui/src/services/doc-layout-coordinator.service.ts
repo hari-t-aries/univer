@@ -14,10 +14,18 @@
  * limitations under the License.
  */
 
-import type { DocLayoutExecutorService, IDocLayoutMountIdentity, IDocLayoutStartOptions, IDocLayoutStepResult } from '@univerjs/docs/layout-executor';
-import type { DocumentLayoutReason, DocumentSkeleton, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from '@univerjs/engine-render';
+import type {
+    DocLayoutExecutorService,
+    IDocLayoutMountIdentity,
+    IDocLayoutStartOptions,
+    IDocLayoutStepResult,
+} from '@univerjs/docs/layout-executor';
+import type { DocumentSkeleton } from '@univerjs/engine-render';
+import type { DocumentLayoutReason, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from '@univerjs/engine-render/layout-types';
 import { Disposable } from '@univerjs/core';
-import { DocLayoutSessionStatus } from '@univerjs/docs/layout-executor';
+import {
+    DocLayoutSessionStatus,
+} from '@univerjs/docs/layout-executor';
 
 const FOREGROUND_BUDGET_MS = 8;
 const WORKER_FOREGROUND_BUDGET_MS = 32;
@@ -64,9 +72,14 @@ interface IScheduledLayoutBase {
 
 interface IScheduledMainThreadLayout extends IScheduledLayoutBase {
     executor: 'main-thread';
-    skeleton: DocumentSkeleton;
+    skeleton: DocumentLayoutSchedulingSkeleton;
     generation: number;
 }
+
+export type DocumentLayoutSchedulingSkeleton = Pick<
+    DocumentSkeleton,
+    'startIncrementalLayout' | 'stepIncrementalLayout' | 'cancelIncrementalLayout'
+> & Partial<Pick<DocumentSkeleton, 'publishIncrementalLayoutBacklog'>>;
 
 type DocLayoutSchedulingExecutor = Pick<
     DocLayoutExecutorService,
@@ -116,7 +129,7 @@ export class DocLayoutCoordinatorService extends Disposable {
     private _fallbackTimerId: ReturnType<typeof setTimeout> | null = null;
 
     schedule(
-        skeleton: DocumentSkeleton,
+        skeleton: DocumentLayoutSchedulingSkeleton,
         options: {
             reason: DocumentLayoutReason;
             anchor?: number;

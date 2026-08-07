@@ -14,9 +14,28 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, ICommandInfo, IDocDrawingBase, IDrawingParam, ITransformState } from '@univerjs/core';
+import type {
+    DocumentDataModel,
+    ICommandInfo,
+    IDocDrawingBase,
+    IDrawingParam,
+    ITransformState,
+} from '@univerjs/core';
 import type { IRichTextEditingMutationParams } from '@univerjs/docs';
-import type { DocumentSkeleton, IDocsCustomBlockRenderViewport, IDocsTableRenderViewport, IDocumentLayoutProgress, IDocumentSkeletonCached, IDocumentSkeletonHeaderFooter, IDocumentSkeletonPage, IDocumentSkeletonRow, IDocumentSkeletonTable, Image, IRenderContext, IRenderModule } from '@univerjs/engine-render';
+import type {
+    DocumentSkeleton,
+    IDocsCustomBlockRenderViewport,
+    IDocsTableRenderViewport,
+    IDocumentSkeletonCached,
+    IDocumentSkeletonHeaderFooter,
+    IDocumentSkeletonPage,
+    IDocumentSkeletonRow,
+    IDocumentSkeletonTable,
+    Image,
+    IRenderContext,
+    IRenderModule,
+} from '@univerjs/engine-render';
+import type { IDocumentLayoutProgress } from '@univerjs/engine-render/layout-types';
 import {
     AlignTypeH,
     AlignTypeV,
@@ -35,7 +54,13 @@ import {
 import { DocSkeletonManagerService, RichTextEditingMutation } from '@univerjs/docs';
 import { IEditorService, SetDocZoomRatioOperation } from '@univerjs/docs-ui';
 import { IDrawingManagerService } from '@univerjs/drawing';
-import { Documents, getDocsTableRenderViewport, getTableIdAndSliceIndex, Liquid, TRANSFORM_CHANGE_OBSERVABLE_TYPE } from '@univerjs/engine-render';
+import {
+    Documents,
+    getDocsTableRenderViewport,
+    getTableIdAndSliceIndex,
+    Liquid,
+    TRANSFORM_CHANGE_OBSERVABLE_TYPE,
+} from '@univerjs/engine-render';
 import { animationFrames, debounceTime, EMPTY, filter, map, merge, startWith, switchMap, take } from 'rxjs';
 import { DocRefreshDrawingsService } from '../../services/doc-refresh-drawings.service';
 
@@ -77,6 +102,74 @@ export function getDocsOverlayRuntimeDrawing(
         currentDrawing?.layoutType === PositionedObjectLayoutType.WRAP_NONE
         ? currentDrawing
         : skeletonDrawing;
+}
+
+export type DocumentDrawingPublicationProgress = Pick<
+    IDocumentLayoutProgress,
+    'generation' | 'didPublish' | 'complete' | 'publishedPageCount' | 'reason' | 'didPublishAnchor'
+>;
+
+type DocumentDrawingPublicationPage = Pick<
+    IDocumentSkeletonPage,
+    'headerId' | 'footerId' | 'pageWidth' | 'skeDrawings' | 'skeTables'
+>;
+
+type DocumentDrawingPublicationSkeletonData = Pick<
+    IDocumentSkeletonCached,
+    'skeHeaders' | 'skeFooters'
+> & { pages: DocumentDrawingPublicationPage[] };
+
+export class DocDrawingPublicationTracker {
+    private _generation = -1;
+    private _publishedPageCount = 0;
+    private _drawingOccurrenceCount = 0;
+
+    reset(): void {
+        this._generation = -1;
+        this._publishedPageCount = 0;
+        this._drawingOccurrenceCount = 0;
+    }
+
+    shouldRefresh(
+        skeleton: {
+            getSkeletonData: () => DocumentDrawingPublicationSkeletonData | null | undefined | void;
+        },
+        progress: DocumentDrawingPublicationProgress
+    ): boolean {
+        if (!progress.didPublish && !progress.complete) {
+            return false;
+        }
+
+        const isNewGeneration = progress.generation !== this._generation;
+        if (isNewGeneration) {
+            this._generation = progress.generation;
+            this._publishedPageCount = 0;
+            this._drawingOccurrenceCount = 0;
+        }
+
+        const skeletonData = skeleton.getSkeletonData();
+        if (skeletonData == null) {
+            return false;
+        }
+
+        const previousPublishedPageCount = this._publishedPageCount;
+        const publishedPageCount = Math.min(progress.publishedPageCount, skeletonData.pages.length);
+        this._publishedPageCount = Math.max(previousPublishedPageCount, publishedPageCount);
+
+        const drawingOccurrenceCount = countPublishedDrawingOccurrences(skeletonData, publishedPageCount);
+        const didDrawingOccurrencesChange = !(isNewGeneration && progress.reason === 'edit') &&
+            drawingOccurrenceCount !== this._drawingOccurrenceCount;
+        this._drawingOccurrenceCount = drawingOccurrenceCount;
+
+        if (progress.complete || progress.didPublishAnchor || didDrawingOccurrencesChange) {
+            return true;
+        }
+        if (isNewGeneration && progress.reason === 'edit') {
+            return false;
+        }
+
+        return hasNewPublishedPageDrawings(skeletonData, previousPublishedPageCount, publishedPageCount);
+    }
 }
 
 export function getDocsDrawingPageClipBounds(config: {
@@ -237,7 +330,7 @@ function hasHorizontalTableViewport(viewport: IDocsTableRenderViewport | null | 
         (viewport.leadingInsetLeft ?? 0) + viewport.contentWidth + (viewport.trailingInsetRight ?? 0) > viewport.viewportWidth;
 }
 
-function hasSkeletonPageDrawings(page: IDocumentSkeletonPage | IDocumentSkeletonHeaderFooter): boolean {
+function hasSkeletonPageDrawings(page: DocumentDrawingPublicationPage | IDocumentSkeletonHeaderFooter): boolean {
     if (page.skeDrawings.size > 0) {
         return true;
     }
@@ -256,7 +349,7 @@ function hasSkeletonPageDrawings(page: IDocumentSkeletonPage | IDocumentSkeleton
     return hasDrawings;
 }
 
-function countSkeletonPageDrawings(page: IDocumentSkeletonPage | IDocumentSkeletonHeaderFooter): number {
+function countSkeletonPageDrawings(page: DocumentDrawingPublicationPage | IDocumentSkeletonHeaderFooter): number {
     let count = page.skeDrawings.size;
     page.skeTables?.forEach((table) => {
         table.rows.forEach((row) => {
@@ -269,7 +362,7 @@ function countSkeletonPageDrawings(page: IDocumentSkeletonPage | IDocumentSkelet
 }
 
 function countPublishedDrawingOccurrences(
-    skeletonData: IDocumentSkeletonCached,
+    skeletonData: DocumentDrawingPublicationSkeletonData,
     publishedPageCount: number
 ): number {
     let count = 0;
@@ -295,7 +388,7 @@ function countPublishedDrawingOccurrences(
 }
 
 function hasNewPublishedPageDrawings(
-    skeletonData: IDocumentSkeletonCached,
+    skeletonData: DocumentDrawingPublicationSkeletonData,
     startPageIndex: number,
     publishedPageCount: number
 ): boolean {
@@ -324,9 +417,7 @@ function hasNewPublishedPageDrawings(
 
 export class DocDrawingTransformUpdateController extends Disposable implements IRenderModule {
     private _liquid = new Liquid();
-    private _layoutProgressGeneration = -1;
-    private _publishedLayoutPageCount = 0;
-    private _publishedDrawingOccurrenceCount = 0;
+    private readonly _publicationTracker = new DocDrawingPublicationTracker();
 
     constructor(
         private readonly _context: IRenderContext<DocumentDataModel>,
@@ -355,9 +446,7 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
         this.disposeWithMe(
             this._docSkeletonManagerService.currentSkeleton$.pipe(
                 switchMap((documentSkeleton) => {
-                    this._layoutProgressGeneration = -1;
-                    this._publishedLayoutPageCount = 0;
-                    this._publishedDrawingOccurrenceCount = 0;
+                    this._publicationTracker.reset();
 
                     if (documentSkeleton == null) {
                         return EMPTY;
@@ -391,7 +480,7 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
                     );
                 })
             ).subscribe(({ documentSkeleton, progress }) => {
-                if (progress == null || this._shouldRefreshPublishedDrawings(documentSkeleton, progress)) {
+                if (progress == null || this._publicationTracker.shouldRefresh(documentSkeleton, progress)) {
                     this._refreshDrawing(documentSkeleton);
                 }
             })
@@ -406,45 +495,6 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
                 this._refreshDrawing(skeleton);
             })
         );
-    }
-
-    private _shouldRefreshPublishedDrawings(
-        skeleton: DocumentSkeleton,
-        progress: IDocumentLayoutProgress
-    ): boolean {
-        if (!progress.didPublish && !progress.complete) {
-            return false;
-        }
-
-        const isNewGeneration = progress.generation !== this._layoutProgressGeneration;
-        if (isNewGeneration) {
-            this._layoutProgressGeneration = progress.generation;
-            this._publishedLayoutPageCount = 0;
-            this._publishedDrawingOccurrenceCount = 0;
-        }
-
-        const skeletonData = skeleton.getSkeletonData();
-        if (skeletonData == null) {
-            return false;
-        }
-
-        const previousPublishedPageCount = this._publishedLayoutPageCount;
-        const publishedPageCount = Math.min(progress.publishedPageCount, skeletonData.pages.length);
-        this._publishedLayoutPageCount = Math.max(previousPublishedPageCount, publishedPageCount);
-
-        const drawingOccurrenceCount = countPublishedDrawingOccurrences(skeletonData, publishedPageCount);
-        const didDrawingOccurrencesChange = !(isNewGeneration && progress.reason === 'edit') &&
-            drawingOccurrenceCount !== this._publishedDrawingOccurrenceCount;
-        this._publishedDrawingOccurrenceCount = drawingOccurrenceCount;
-
-        if (progress.complete || progress.didPublishAnchor || didDrawingOccurrencesChange) {
-            return true;
-        }
-        if (isNewGeneration && progress.reason === 'edit') {
-            return false;
-        }
-
-        return hasNewPublishedPageDrawings(skeletonData, previousPublishedPageCount, publishedPageCount);
     }
 
     private _commandExecutedListener() {

@@ -14,17 +14,36 @@
  * limitations under the License.
  */
 
-import type { IDocLayoutCancelRequest, IDocLayoutCreateSessionRequest, IDocLayoutDisposeMountRequest, IDocLayoutDisposeSessionRequest, IDocLayoutExecutor, IDocLayoutStartRequest, IDocLayoutStartResult, IDocLayoutStepRequest, IDocLayoutStepResult } from '@univerjs/docs/layout-executor';
+import type {
+    IDocLayoutCancelRequest,
+    IDocLayoutCreateSessionRequest,
+    IDocLayoutDisposeMountRequest,
+    IDocLayoutDisposeSessionRequest,
+    IDocLayoutExecutor,
+    IDocLayoutStartRequest,
+    IDocLayoutStartResult,
+    IDocLayoutStepRequest,
+    IDocLayoutStepResult,
+} from '@univerjs/docs/layout-executor';
 import type { IMessageProtocol } from '@univerjs/rpc';
-import type { IDocsLayoutWorkerCapabilities, IDocsLayoutWorkerRuntime } from './protocol';
+import type {
+    IDocsLayoutWorkerCapabilities,
+    IDocsLayoutWorkerRuntime,
+} from './protocol';
 import { DependentOn, Disposable, Inject, Injector, Plugin } from '@univerjs/core';
 import { UniverDocsPlugin } from '@univerjs/docs';
-import { DocLayoutExecutorService, DocLayoutExecutorType } from '@univerjs/docs/layout-executor';
+import {
+    DocLayoutExecutorService,
+    DocLayoutExecutorType,
+} from '@univerjs/docs/layout-executor';
 import { FontCache } from '@univerjs/engine-render';
 import { ChannelService, toModule } from '@univerjs/rpc';
 import { Observable, shareReplay } from 'rxjs';
 import pkg from '../package.json';
-import { DOCS_LAYOUT_WORKER_CHANNEL, DOCS_LAYOUT_WORKER_PROTOCOL_VERSION } from './protocol';
+import {
+    DOCS_LAYOUT_WORKER_CHANNEL,
+    DOCS_LAYOUT_WORKER_PROTOCOL_VERSION,
+} from './protocol';
 
 const FONT_METRICS_TOLERANCE = 1;
 

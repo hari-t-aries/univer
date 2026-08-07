@@ -16,16 +16,16 @@
 
 import type { DocumentDataModel, LocaleService, Nullable } from '@univerjs/core';
 import type { IDocumentSkeletonPage } from './basics/i-document-skeleton-cached';
-import type { DocumentLayoutReason, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from './components/docs/layout/doc-skeleton';
-import type { IDocumentSkeletonPagePatch } from './components/docs/layout/document-layout-page-patch';
+import type {
+    IDocumentSkeletonPagePatch,
+} from './components/docs/layout/document-layout-page-patch';
 import type {
     IDocumentLayoutGeometryPublication,
     IDocumentLayoutPagePublication,
 } from './components/docs/layout/document-layout-publication';
+import type { DocumentLayoutReason, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from './components/docs/layout/document-layout-types';
 import { Disposable } from '@univerjs/core';
-import {
-    DocumentSkeleton,
-} from './components/docs/layout/doc-skeleton';
+import { DocumentSkeleton } from './components/docs/layout/doc-skeleton';
 import {
     hydrateDocumentSkeletonPage,
     serializeDocumentSkeletonContinuousBlock,

@@ -122,6 +122,7 @@ function createControllerFixture(options?: {
         layoutType: PositionedObjectLayoutType;
     }>;
     hasCompleteLayout?: boolean;
+    initialSkeletonDataMissing?: boolean;
     unitId?: string;
 }) {
     mockScrollBarProps.length = 0;
@@ -137,6 +138,7 @@ function createControllerFixture(options?: {
         elapsedTime: 1,
     }])];
     let didPublishAnchor = false;
+    let skeletonDataReadCount = 0;
     const skeleton = {
         calculate: vi.fn(),
         startIncrementalLayout: vi.fn(() => 1),
@@ -174,14 +176,19 @@ function createControllerFixture(options?: {
             page: options?.anchorPage ?? 0,
             pageType: options?.anchorPageType ?? 0,
         })),
-        getSkeletonData: vi.fn(() => ({
-            pages: options?.pages ?? [{
-                pageWidth: 640,
-                pageHeight: 900,
-                skeDrawings: new Map(),
-                skeTables: new Map(),
-            }],
-        })),
+        getSkeletonData: vi.fn(() => {
+            if (options?.initialSkeletonDataMissing && skeletonDataReadCount++ === 0) {
+                return null;
+            }
+            return {
+                pages: options?.pages ?? [{
+                    pageWidth: 640,
+                    pageHeight: 900,
+                    skeDrawings: new Map(),
+                    skeTables: new Map(),
+                }],
+            };
+        }),
         getViewModel: vi.fn(() => ({
             getDataModel: vi.fn(() => ({
                 getSnapshot: vi.fn(() => ({ disabled: false })),
@@ -349,7 +356,7 @@ describe('doc render controller', () => {
                 unitId: 'doc-unit',
                 actions: [],
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
         expect(pageLayoutService.calculatePagePosition).toHaveBeenCalledTimes(1);
@@ -375,7 +382,7 @@ describe('doc render controller', () => {
                     { posOffset: 20 }
                 ),
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
 
         expect(skeletonManager.getSkeleton().startIncrementalLayout).not.toHaveBeenCalled();
         expect(skeletonManager.recalculate).not.toHaveBeenCalled();
@@ -402,7 +409,7 @@ describe('doc render controller', () => {
                     { posOffset: 20 }
                 ),
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
 
         expect(skeletonManager.getSkeleton().startIncrementalLayout).toHaveBeenCalledTimes(1);
     });
@@ -426,7 +433,7 @@ describe('doc render controller', () => {
                     PositionedObjectLayoutType.WRAP_NONE
                 ),
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
 
         expect(skeletonManager.getSkeleton().startIncrementalLayout).toHaveBeenCalledTimes(1);
     });
@@ -446,7 +453,7 @@ describe('doc render controller', () => {
                 unitId: 'doc-unit',
                 actions: [],
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
 
         expect(pageLayoutService.calculatePagePosition).not.toHaveBeenCalled();
         expect(selectionManager.refreshSelection).not.toHaveBeenCalled();
@@ -467,7 +474,7 @@ describe('doc render controller', () => {
                 unitId: 'doc-unit',
                 actions: [],
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
         expect(pageLayoutService.calculatePagePosition).not.toHaveBeenCalled();
@@ -502,7 +509,7 @@ describe('doc render controller', () => {
                     ],
                 }],
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
 
         expect(skeletonManager.getSkeleton().startIncrementalLayout).toHaveBeenCalledWith({
             reason: 'edit',
@@ -533,7 +540,7 @@ describe('doc render controller', () => {
                 unitId: DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
                 actions: [],
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
 
         expect(skeletonManager.recalculate).toHaveBeenCalledTimes(1);
         expect(skeletonManager.getSkeleton().startIncrementalLayout).not.toHaveBeenCalled();
@@ -558,7 +565,7 @@ describe('doc render controller', () => {
                     ],
                 }],
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
 
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         expect(backScrollController.scrollToRange).not.toHaveBeenCalled();
@@ -575,7 +582,7 @@ describe('doc render controller', () => {
                 unitId: 'doc-unit',
                 actions: [],
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
 
         expect(skeletonManager.recalculate).toHaveBeenCalledTimes(1);
         expect(skeletonManager.getSkeleton().startIncrementalLayout).not.toHaveBeenCalled();
@@ -600,7 +607,7 @@ describe('doc render controller', () => {
                 unitId: 'doc-unit',
                 actions: [],
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
         expect(context.mainComponent?.height).toBe(18_420);
@@ -608,8 +615,9 @@ describe('doc render controller', () => {
     });
 
     it('uses the first published page width instead of the default scene width on first open', async () => {
-        const { context, controller, skeletonManager } = createControllerFixture({
+        const { context, skeletonManager } = createControllerFixture({
             hasCompleteLayout: false,
+            initialSkeletonDataMissing: true,
             layoutProgress: [{
                 complete: false,
                 anchorReady: true,
@@ -618,15 +626,7 @@ describe('doc render controller', () => {
                 estimatedHeight: 18_000,
             }],
         });
-        const scheduleLayout = controller as unknown as {
-            _scheduleLayout: (
-                unitId: string,
-                skeleton: ReturnType<typeof skeletonManager.getSkeleton>,
-                options: { reason: 'initial' }
-            ) => void;
-        };
-
-        scheduleLayout._scheduleLayout('doc-unit', skeletonManager.getSkeleton(), { reason: 'initial' });
+        skeletonManager.currentSkeletonBefore$.next(skeletonManager.getSkeleton());
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
         expect(context.mainComponent?.width).toBe(640);
@@ -655,7 +655,7 @@ describe('doc render controller', () => {
                 unitId: 'doc-unit',
                 actions: [],
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
         expect(context.mainComponent?.width).toBe(640);
@@ -683,7 +683,7 @@ describe('doc render controller', () => {
                 unitId: 'doc-unit',
                 actions: [],
             },
-        } as unknown as ICommandInfo);
+        } satisfies ICommandInfo);
         vi.runAllTimers();
 
         expect(pageLayoutService.calculatePagePosition).toHaveBeenCalledTimes(1);

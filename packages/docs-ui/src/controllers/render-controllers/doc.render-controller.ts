@@ -16,7 +16,8 @@
 
 import type { DocumentDataModel, EventState, ICommandInfo, IDocDrawingBase, JSONXActions, Nullable } from '@univerjs/core';
 import type { IRichTextEditingMutationParams } from '@univerjs/docs';
-import type { DocumentSkeleton, IDocumentLayoutInvalidation, IDocumentLayoutProgress, IDocumentSkeletonPage, IRenderContext, IRenderModule, IWheelEvent } from '@univerjs/engine-render';
+import type { DocumentSkeleton, IDocumentSkeletonPage, IRenderContext, IRenderModule, IWheelEvent } from '@univerjs/engine-render';
+import type { IDocumentLayoutInvalidation, IDocumentLayoutProgress } from '@univerjs/engine-render/layout-types';
 import { DocumentFlavor, ICommandService, ILogService, Inject, isInternalEditorID, IUniverInstanceService, JSON1, PositionedObjectLayoutType, RxDisposable, TextX, TextXActionType, ThemeService, UniverInstanceType } from '@univerjs/core';
 import { DocSelectionManagerService, DocSkeletonManagerService, RichTextEditingMutation } from '@univerjs/docs';
 import { DocLayoutExecutorService } from '@univerjs/docs/layout-executor';

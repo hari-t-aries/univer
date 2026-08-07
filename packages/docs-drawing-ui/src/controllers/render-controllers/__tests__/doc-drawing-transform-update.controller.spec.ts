@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+import type {
+    DocumentDrawingPublicationProgress,
+} from '../doc-drawing-transform-update.controller';
 import {
     AlignTypeH,
     AlignTypeV,
@@ -26,6 +29,7 @@ import { Liquid, setDocsTableRenderViewportProvider } from '@univerjs/engine-ren
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getDocsTableCellAnchorContext } from '../../doc-drawing-transformer-update.controller';
 import {
+    DocDrawingPublicationTracker,
     DocDrawingTransformUpdateController,
     getDocsDrawingBehindText,
     getDocsDrawingClipPage,
@@ -44,9 +48,9 @@ describe('DocDrawingTransformUpdateController', () => {
     it('refreshes only incremental publications that can change drawing transforms', () => {
         const drawing = {};
         const pages = [
-            { headerId: undefined, footerId: undefined, pageWidth: 100, skeDrawings: new Map([['cover', drawing]]), skeTables: new Map() },
-            { headerId: undefined, footerId: undefined, pageWidth: 100, skeDrawings: new Map(), skeTables: new Map() },
-            { headerId: undefined, footerId: undefined, pageWidth: 100, skeDrawings: new Map([['later', drawing]]), skeTables: new Map() },
+            { headerId: '', footerId: '', pageWidth: 100, skeDrawings: new Map([['cover', drawing]]), skeTables: new Map() },
+            { headerId: '', footerId: '', pageWidth: 100, skeDrawings: new Map(), skeTables: new Map() },
+            { headerId: '', footerId: '', pageWidth: 100, skeDrawings: new Map([['later', drawing]]), skeTables: new Map() },
         ];
         const skeleton = {
             getSkeletonData: () => ({
@@ -55,16 +59,8 @@ describe('DocDrawingTransformUpdateController', () => {
                 skeFooters: new Map(),
             }),
         };
-        const controller = Object.create(DocDrawingTransformUpdateController.prototype) as unknown as {
-            _layoutProgressGeneration: number;
-            _publishedLayoutPageCount: number;
-            _publishedDrawingOccurrenceCount: number;
-            _shouldRefreshPublishedDrawings: (skeleton: unknown, progress: unknown) => boolean;
-        };
-        controller._layoutProgressGeneration = -1;
-        controller._publishedLayoutPageCount = 0;
-        controller._publishedDrawingOccurrenceCount = 0;
-        const progress = (overrides: Record<string, unknown>) => ({
+        const tracker = new DocDrawingPublicationTracker();
+        const progress = (overrides: Partial<DocumentDrawingPublicationProgress>): DocumentDrawingPublicationProgress => ({
             generation: 1,
             didPublish: true,
             didPublishAnchor: false,
@@ -74,15 +70,15 @@ describe('DocDrawingTransformUpdateController', () => {
             ...overrides,
         });
 
-        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress({}))).toBe(true);
-        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress({ publishedPageCount: 2 }))).toBe(false);
-        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress({ publishedPageCount: 3 }))).toBe(true);
-        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress({
+        expect(tracker.shouldRefresh(skeleton, progress({}))).toBe(true);
+        expect(tracker.shouldRefresh(skeleton, progress({ publishedPageCount: 2 }))).toBe(false);
+        expect(tracker.shouldRefresh(skeleton, progress({ publishedPageCount: 3 }))).toBe(true);
+        expect(tracker.shouldRefresh(skeleton, progress({
             generation: 2,
             reason: 'edit',
             publishedPageCount: 3,
         }))).toBe(false);
-        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress({
+        expect(tracker.shouldRefresh(skeleton, progress({
             generation: 2,
             reason: 'edit',
             didPublishAnchor: true,
@@ -93,8 +89,8 @@ describe('DocDrawingTransformUpdateController', () => {
     it('refreshes when a later anchor resolves a drawing onto an already published page', () => {
         const firstPageDrawings = new Map();
         const pages = [
-            { headerId: undefined, footerId: undefined, pageWidth: 100, skeDrawings: firstPageDrawings, skeTables: new Map() },
-            { headerId: undefined, footerId: undefined, pageWidth: 100, skeDrawings: new Map(), skeTables: new Map() },
+            { headerId: '', footerId: '', pageWidth: 100, skeDrawings: firstPageDrawings, skeTables: new Map() },
+            { headerId: '', footerId: '', pageWidth: 100, skeDrawings: new Map(), skeTables: new Map() },
         ];
         const skeleton = {
             getSkeletonData: () => ({
@@ -103,16 +99,8 @@ describe('DocDrawingTransformUpdateController', () => {
                 skeFooters: new Map(),
             }),
         };
-        const controller = Object.create(DocDrawingTransformUpdateController.prototype) as unknown as {
-            _layoutProgressGeneration: number;
-            _publishedLayoutPageCount: number;
-            _publishedDrawingOccurrenceCount: number;
-            _shouldRefreshPublishedDrawings: (skeleton: unknown, progress: unknown) => boolean;
-        };
-        controller._layoutProgressGeneration = -1;
-        controller._publishedLayoutPageCount = 0;
-        controller._publishedDrawingOccurrenceCount = 0;
-        const progress = (publishedPageCount: number) => ({
+        const tracker = new DocDrawingPublicationTracker();
+        const progress = (publishedPageCount: number): DocumentDrawingPublicationProgress => ({
             generation: 1,
             didPublish: true,
             didPublishAnchor: false,
@@ -121,12 +109,12 @@ describe('DocDrawingTransformUpdateController', () => {
             complete: false,
         });
 
-        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress(1))).toBe(false);
-        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress(2))).toBe(false);
+        expect(tracker.shouldRefresh(skeleton, progress(1))).toBe(false);
+        expect(tracker.shouldRefresh(skeleton, progress(2))).toBe(false);
 
         firstPageDrawings.set('late-drawing', {});
 
-        expect(controller._shouldRefreshPublishedDrawings(skeleton, progress(2))).toBe(true);
+        expect(tracker.shouldRefresh(skeleton, progress(2))).toBe(true);
     });
 
     it('projects drawings in table cells through table, row, cell and scroll offsets', () => {

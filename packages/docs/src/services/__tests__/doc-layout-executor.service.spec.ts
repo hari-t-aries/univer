@@ -14,8 +14,15 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, IDocumentData } from '@univerjs/core';
-import type { IDocLayoutExecutor, IDocLayoutMountIdentity, IDocLayoutStartResult } from '../doc-layout-executor.service';
+import type {
+    DocumentDataModel,
+    IDocumentData,
+} from '@univerjs/core';
+import type {
+    IDocLayoutExecutor,
+    IDocLayoutMountIdentity,
+    IDocLayoutStartResult,
+} from '../doc-layout-executor.service';
 import {
     DocumentFlavor,
     ICommandService,

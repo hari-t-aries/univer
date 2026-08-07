@@ -26,6 +26,7 @@
     ],
     "exports": {
         ".": "./src/index.ts",
+        "./layout-types": "./src/components/docs/layout/document-layout-types.ts",
         "./worker-layout": "./src/worker-layout.ts",
         "./*": "./src/*"
     },

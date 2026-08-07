@@ -14,7 +14,15 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, IDisposable, IDocumentData, ILanguagePack, JSONXActions, LocaleType, Nullable } from '@univerjs/core';
+import type {
+    DocumentDataModel,
+    IDisposable,
+    IDocumentData,
+    ILanguagePack,
+    JSONXActions,
+    LocaleType,
+    Nullable,
+} from '@univerjs/core';
 import type { IDocsCustomBlockRenderViewport } from '@univerjs/engine-render';
 import type {
     IDocumentLayoutSessionStartOptions,
@@ -306,7 +314,7 @@ export class DocLayoutExecutorService extends Disposable {
         options: IDocLayoutStartOptions,
         budgetMs: number
     ): Promise<IDocLayoutStartResult | null> {
-        const { unitId, mountId } = identity;
+        const { unitId } = identity;
         const executor = this._executor;
         const dataModel = this._getEligibleModel(unitId);
         if (executor == null || dataModel == null) {
