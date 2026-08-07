@@ -85,6 +85,48 @@ describe('DocLayoutCoordinatorService', () => {
         coordinator.dispose();
     });
 
+    it('continues an edited active page across zero-delay tasks without waiting for animation frames', () => {
+        const requestAnimationFrameSpy = vi.fn((callback: FrameRequestCallback) =>
+            window.setTimeout(() => callback(performance.now()), 0));
+        vi.stubGlobal('requestAnimationFrame', requestAnimationFrameSpy);
+        const steps = [
+            createProgress({ anchorReady: false, laidOutThrough: 10 }),
+            createProgress({ anchorReady: false, laidOutThrough: 20 }),
+            createProgress({ anchorReady: true, laidOutThrough: 40, complete: true }),
+        ];
+        const skeleton = {
+            startIncrementalLayout: vi.fn(() => 1),
+            stepIncrementalLayout: vi.fn(() => steps.shift()!),
+            cancelIncrementalLayout: vi.fn(),
+        } satisfies DocumentLayoutSchedulingSkeleton;
+        const coordinator = new DocLayoutCoordinatorService();
+
+        coordinator.schedule(skeleton, { reason: 'edit', anchor: 30 }, { onProgress: vi.fn() });
+        vi.runAllTimers();
+
+        expect(skeleton.stepIncrementalLayout).toHaveBeenCalledTimes(3);
+        expect(requestAnimationFrameSpy).not.toHaveBeenCalled();
+        coordinator.dispose();
+    });
+
+    it('lets the shell paint once before starting an initial layout', () => {
+        const requestAnimationFrameSpy = vi.fn((callback: FrameRequestCallback) =>
+            window.setTimeout(() => callback(performance.now()), 0));
+        vi.stubGlobal('requestAnimationFrame', requestAnimationFrameSpy);
+        const skeleton = {
+            startIncrementalLayout: vi.fn(() => 1),
+            stepIncrementalLayout: vi.fn(() => createProgress({ reason: 'initial', complete: true, anchorReady: true })),
+            cancelIncrementalLayout: vi.fn(),
+        } satisfies DocumentLayoutSchedulingSkeleton;
+        const coordinator = new DocLayoutCoordinatorService();
+
+        coordinator.schedule(skeleton, { reason: 'initial' }, { onProgress: vi.fn() });
+        vi.runAllTimers();
+
+        expect(requestAnimationFrameSpy).toHaveBeenCalledTimes(1);
+        coordinator.dispose();
+    });
+
     it('keeps a bounded interaction window on the main thread before handing off the tail', () => {
         const steps = [
             createProgress({

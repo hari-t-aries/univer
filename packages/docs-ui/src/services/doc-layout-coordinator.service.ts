@@ -74,10 +74,12 @@ interface IScheduledMainThreadLayout extends IScheduledLayoutBase {
     executor: 'main-thread';
     skeleton: DocumentLayoutSchedulingSkeleton;
     generation: number;
+    foregroundStarted: boolean;
     foregroundBudgetMs: number;
     foregroundElapsedMs: number;
     foregroundPageCount: number;
     foregroundTargetPageCount: number | null;
+    waitForAnimationFrame: boolean;
 }
 
 export type DocumentLayoutSchedulingSkeleton = Pick<
@@ -157,15 +159,17 @@ export class DocLayoutCoordinatorService extends Disposable {
             backgroundResumeDelayMs,
             nextBackgroundDelayMs: backgroundResumeDelayMs,
             anchorReady: false,
+            foregroundStarted: false,
             foregroundBudgetMs: options.foregroundBudgetMs ?? EDIT_FOREGROUND_BUDGET_MS,
             foregroundElapsedMs: 0,
             foregroundPageCount: options.foregroundPageCount ?? EDIT_FOREGROUND_PAGE_COUNT,
             foregroundTargetPageCount: null,
+            waitForAnimationFrame: options.reason !== 'edit',
         };
-        // The mutation queues its new logical selection in the same task. Begin the
-        // foreground layout on the next animation frame so that logical state is
-        // available before the first page publication, while still committing before
-        // a later paint rather than drawing the new offset against the old skeleton.
+        // The mutation queues its new logical selection in the same task. Edited
+        // layouts start in the next zero-delay task, after that logical selection is
+        // available, without adding an animation-frame wait to the active-page path.
+        // Initial layouts still wait for one frame so the shell can paint first.
         this._scheduleForeground();
 
         return generation;
@@ -307,9 +311,26 @@ export class DocLayoutCoordinatorService extends Disposable {
             return;
         }
 
+        const scheduledLayout = this._scheduledLayout;
+        if (scheduledLayout.foregroundStarted || !scheduledLayout.waitForAnimationFrame) {
+            this._fallbackTimerId = setTimeout(() => {
+                this._fallbackTimerId = null;
+                if (this._scheduledLayout !== scheduledLayout) {
+                    return;
+                }
+                scheduledLayout.foregroundStarted = true;
+                this._runSlice(FOREGROUND_BUDGET_MS, false);
+            }, 0);
+            return;
+        }
+
         if (typeof requestAnimationFrame === 'function') {
             this._animationFrameId = requestAnimationFrame(() => {
                 this._animationFrameId = null;
+                if (this._scheduledLayout !== scheduledLayout) {
+                    return;
+                }
+                scheduledLayout.foregroundStarted = true;
                 this._runSlice(FOREGROUND_BUDGET_MS, false);
             });
             return;
@@ -317,6 +338,10 @@ export class DocLayoutCoordinatorService extends Disposable {
 
         this._fallbackTimerId = setTimeout(() => {
             this._fallbackTimerId = null;
+            if (this._scheduledLayout !== scheduledLayout) {
+                return;
+            }
+            scheduledLayout.foregroundStarted = true;
             this._runSlice(FOREGROUND_BUDGET_MS, false);
         }, 0);
     }
