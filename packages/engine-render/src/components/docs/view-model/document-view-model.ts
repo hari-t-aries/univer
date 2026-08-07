@@ -42,6 +42,11 @@ interface ITableNodeCache {
     table: DataStreamTreeNode;
 }
 
+interface ITextRunCacheBucket {
+    runs: ITextRun[];
+    isOrderedAndDisjoint: boolean;
+}
+
 const DATA_STREAM_TREE_TOKEN_PATTERN_SOURCE = `[${[
     DataStreamTreeTokenType.PARAGRAPH,
     DataStreamTreeTokenType.SECTION_BREAK,
@@ -321,7 +326,7 @@ export class DocumentViewModel implements IDisposable {
 
     private _cacheSize = 1000;
 
-    private _textRunsCache: Map<number, Map<number, ITextRun>> = new Map();
+    private _textRunsCache: Map<number, ITextRunCacheBucket> = new Map();
 
     private _paragraphCache: Map<number, IParagraph> = new Map();
 
@@ -472,9 +477,38 @@ export class DocumentViewModel implements IDisposable {
 
     getTextRun(index: number): Nullable<ITextRun> {
         const cacheIndex = Math.floor(index / this._cacheSize);
-        const textRunsCache = this._textRunsCache.get(cacheIndex);
+        const bucket = this._textRunsCache.get(cacheIndex);
+        if (bucket == null) {
+            return;
+        }
 
-        return textRunsCache?.get(index % this._cacheSize);
+        if (bucket.isOrderedAndDisjoint) {
+            let low = 0;
+            let high = bucket.runs.length - 1;
+            while (low <= high) {
+                const middle = Math.floor((low + high) / 2);
+                const textRun = bucket.runs[middle];
+                if (index < textRun.st) {
+                    high = middle - 1;
+                } else if (index >= textRun.ed) {
+                    low = middle + 1;
+                } else {
+                    return textRun;
+                }
+            }
+
+            return;
+        }
+
+        // The previous per-character cache assigned runs in source order, so an
+        // overlapping later run won. Preserve that behavior without materializing
+        // one Map entry for every styled character in a large document.
+        for (let runIndex = bucket.runs.length - 1; runIndex >= 0; runIndex--) {
+            const textRun = bucket.runs[runIndex];
+            if (index >= textRun.st && index < textRun.ed) {
+                return textRun;
+            }
+        }
     }
 
     getCustomBlock(index: number) {
@@ -641,15 +675,29 @@ export class DocumentViewModel implements IDisposable {
 
         for (const textRun of textRuns) {
             const { st, ed } = textRun;
+            if (ed <= st) {
+                continue;
+            }
 
-            for (let i = st; i < ed; i++) {
-                const cacheIndex = Math.floor(i / this._cacheSize);
-
-                if (!this._textRunsCache.has(cacheIndex)) {
-                    this._textRunsCache.set(cacheIndex, new Map());
+            const startCacheIndex = Math.floor(st / this._cacheSize);
+            const endCacheIndex = Math.floor((ed - 1) / this._cacheSize);
+            for (let cacheIndex = startCacheIndex; cacheIndex <= endCacheIndex; cacheIndex++) {
+                let bucket = this._textRunsCache.get(cacheIndex);
+                if (bucket == null) {
+                    bucket = { runs: [], isOrderedAndDisjoint: true };
+                    this._textRunsCache.set(cacheIndex, bucket);
                 }
 
-                this._textRunsCache.get(cacheIndex)!.set(i % this._cacheSize, textRun);
+                bucket.runs.push(textRun);
+            }
+        }
+
+        for (const bucket of this._textRunsCache.values()) {
+            for (let runIndex = 1; runIndex < bucket.runs.length; runIndex++) {
+                if (bucket.runs[runIndex - 1].ed > bucket.runs[runIndex].st) {
+                    bucket.isOrderedAndDisjoint = false;
+                    break;
+                }
             }
         }
     }

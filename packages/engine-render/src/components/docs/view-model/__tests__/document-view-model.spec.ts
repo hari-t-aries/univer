@@ -261,6 +261,29 @@ describe('DocumentViewModel', () => {
     });
 
     describe('DocumentViewModel class', () => {
+        it('indexes long and overlapping text runs by range buckets', () => {
+            const content = 'A'.repeat(2005);
+            const model = createDocumentDataModel({
+                body: {
+                    dataStream: `${content}${DataStreamTreeTokenType.PARAGRAPH}${DataStreamTreeTokenType.SECTION_BREAK}`,
+                    textRuns: [
+                        { st: 0, ed: content.length, ts: { fs: 10 } },
+                        { st: 995, ed: 1005, ts: { fs: 20 } },
+                        { st: 1500, ed: 1500, ts: { fs: 30 } },
+                    ],
+                },
+            });
+
+            const viewModel = new DocumentViewModel(model);
+            expect(viewModel.getTextRun(0)?.ts?.fs).toBe(10);
+            expect(viewModel.getTextRun(994)?.ts?.fs).toBe(10);
+            expect(viewModel.getTextRun(995)?.ts?.fs).toBe(20);
+            expect(viewModel.getTextRun(1004)?.ts?.fs).toBe(20);
+            expect(viewModel.getTextRun(1005)?.ts?.fs).toBe(10);
+            expect(viewModel.getTextRun(2004)?.ts?.fs).toBe(10);
+            expect(viewModel.getTextRun(2005)).toBeUndefined();
+        });
+
         it('covers cache/interceptor/reset/header-footer flows', () => {
             const headerModel = createDocumentDataModel({
                 body: {
