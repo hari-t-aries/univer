@@ -14,11 +14,14 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, IDocumentBody, JSONXActions, JSONXPath } from '@univerjs/core';
 import {
     DataStreamTreeTokenType,
+    type DocumentDataModel,
     getRichTextEditPath,
+    type IDocumentBody,
     JSON1,
+    type JSONXActions,
+    type JSONXPath,
     TextX,
     TextXActionType,
     validateDocBodyStructure,
@@ -174,7 +177,7 @@ export function validateDocStructureMutation(
     segmentId: string,
     actions: JSONXActions,
     undoActions: JSONXActions
-): void {
+): boolean {
     const editPath = getRichTextEditPath(documentDataModel, segmentId);
     const preservesStructure =
         isStructurePreservingJSONXEdit(actions, editPath) &&
@@ -183,4 +186,5 @@ export function validateDocStructureMutation(
     if (!preservesStructure) {
         assertValidDocBodyStructure(documentDataModel, segmentId);
     }
+    return preservesStructure;
 }

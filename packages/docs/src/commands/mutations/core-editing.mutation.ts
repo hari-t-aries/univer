@@ -14,11 +14,20 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, IExecutionOptions, IMutation, IMutationCommonParams, JSONXActions, Nullable } from '@univerjs/core';
-import type { ITextRangeWithStyle } from '@univerjs/engine-render';
 import type { IDocStateChangeInfo } from '../../services/doc-state-emit.service';
-import { CommandType, IUniverInstanceService, JSONX, UniverInstanceType } from '@univerjs/core';
-import { IRenderManagerService } from '@univerjs/engine-render';
+import {
+    CommandType,
+    type DocumentDataModel,
+    type IExecutionOptions,
+    type IMutation,
+    type IMutationCommonParams,
+    IUniverInstanceService,
+    JSONX,
+    type JSONXActions,
+    type Nullable,
+    UniverInstanceType,
+} from '@univerjs/core';
+import { IRenderManagerService, type ITextRangeWithStyle } from '@univerjs/engine-render';
 import { DocSelectionManagerService } from '../../services/doc-selection-manager.service';
 import { DocSkeletonManagerService } from '../../services/doc-skeleton-manager.service';
 import { DocStateEmitService } from '../../services/doc-state-emit.service';
@@ -100,15 +109,22 @@ export const RichTextEditingMutation: IMutation<IRichTextEditingMutationParams, 
         // Step 1: Update Doc Data Model.
         const undoActions = JSONX.invertWithDoc(actions, documentDataModel.getSnapshot());
         documentDataModel.apply(actions);
+        let preservesStructure: boolean;
         try {
-            validateDocStructureMutation(documentDataModel, segmentId, actions, undoActions);
+            preservesStructure = validateDocStructureMutation(documentDataModel, segmentId, actions, undoActions);
         } catch (error) {
             documentDataModel.apply(undoActions);
             throw error;
         }
 
         // Step 2: Update Doc View Model.
-        documentViewModel?.reset(documentDataModel);
+        if (documentViewModel != null) {
+            const didResetIncrementally = segmentId === '' && preservesStructure &&
+                documentViewModel.resetByValidatedTextMutation(documentDataModel, actions);
+            if (!didResetIncrementally) {
+                documentViewModel.reset(documentDataModel);
+            }
+        }
         // Step 3: Update cursor & selection.
         // Make sure update cursor & selection after doc skeleton is calculated.
         if (!noNeedSetTextRange && textRanges && trigger != null && !isSync) {

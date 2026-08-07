@@ -14,9 +14,8 @@
  * limitations under the License.
  */
 
-import type { Nullable } from '@univerjs/core';
 import type { DataStreamTreeNode } from '../data-stream-tree-node';
-import { DataStreamTreeNodeType, DataStreamTreeTokenType } from '@univerjs/core';
+import { DataStreamTreeNodeType, DataStreamTreeTokenType, JSONX, type Nullable, TextX, TextXActionType } from '@univerjs/core';
 import { describe, expect, it, vi } from 'vitest';
 import { DocumentEditArea, DocumentViewModel, parseDataStreamToTree } from '../document-view-model';
 
@@ -261,6 +260,48 @@ describe('DocumentViewModel', () => {
     });
 
     describe('DocumentViewModel class', () => {
+        it('updates the data stream tree incrementally for plain text edits', () => {
+            const model = createDocumentDataModel({
+                body: {
+                    dataStream: `AB${DataStreamTreeTokenType.PARAGRAPH}${DataStreamTreeTokenType.SECTION_BREAK}`,
+                    textRuns: [{ st: 0, ed: 2, ts: { fs: 10 } }],
+                    paragraphs: [{ startIndex: 0, paragraphId: 'plain-edit-paragraph' }],
+                    sectionBreaks: [{ sectionId: 'plain-edit-section', startIndex: 3 }],
+                },
+            });
+            const viewModel = new DocumentViewModel(model);
+            const insertTextX = new TextX();
+            insertTextX.push({ t: TextXActionType.RETAIN, len: 1 });
+            insertTextX.push({
+                t: TextXActionType.INSERT,
+                len: 1,
+                body: { dataStream: 'X' },
+            });
+            const insertActions = JSONX.getInstance().editOp(insertTextX.serialize(), ['body']);
+            const body = model.getBody();
+            body.dataStream = `AXB${DataStreamTreeTokenType.PARAGRAPH}${DataStreamTreeTokenType.SECTION_BREAK}`;
+            body.textRuns = [{ st: 0, ed: 3, ts: { fs: 10 } }];
+            body.sectionBreaks = [{ sectionId: 'plain-edit-section', startIndex: 4 }];
+
+            expect(viewModel.resetByValidatedTextMutation(model, insertActions)).toBe(true);
+            expect(viewModel.getChildren()[0].children[0].content).toBe(`AXB${DataStreamTreeTokenType.PARAGRAPH}${DataStreamTreeTokenType.SECTION_BREAK}`);
+            expect(viewModel.getChildren()[0].endIndex).toBe(4);
+            expect(viewModel.getTextRun(2)?.ed).toBe(3);
+
+            const deleteTextX = new TextX();
+            deleteTextX.push({ t: TextXActionType.RETAIN, len: 1 });
+            deleteTextX.push({ t: TextXActionType.DELETE, len: 1 });
+            const deleteActions = JSONX.getInstance().editOp(deleteTextX.serialize(), ['body']);
+            body.dataStream = `AB${DataStreamTreeTokenType.PARAGRAPH}${DataStreamTreeTokenType.SECTION_BREAK}`;
+            body.textRuns = [{ st: 0, ed: 2, ts: { fs: 10 } }];
+            body.sectionBreaks = [{ sectionId: 'plain-edit-section', startIndex: 3 }];
+
+            expect(viewModel.resetByValidatedTextMutation(model, deleteActions)).toBe(true);
+            expect(viewModel.getChildren()[0].children[0].content).toBe(`AB${DataStreamTreeTokenType.PARAGRAPH}${DataStreamTreeTokenType.SECTION_BREAK}`);
+            expect(viewModel.getChildren()[0].endIndex).toBe(3);
+            expect(viewModel.getTextRun(2)).toBeUndefined();
+        });
+
         it('indexes long and overlapping text runs by range buckets', () => {
             const content = 'A'.repeat(2005);
             const model = createDocumentDataModel({

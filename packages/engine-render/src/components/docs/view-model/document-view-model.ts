@@ -14,22 +14,30 @@
  * limitations under the License.
  */
 
-import type {
-    DocumentDataModel,
-    IColumnGroup,
-    ICustomBlock,
-    ICustomColumnGroup,
-    ICustomDecorationForInterceptor,
-    ICustomRangeForInterceptor,
-    ICustomTable,
-    IDisposable,
-    IParagraph,
-    ISectionBreak,
-    ITable,
-    ITextRun,
-    Nullable,
+import {
+    DataStreamTreeNodeType,
+    DataStreamTreeTokenType,
+    type DocumentDataModel,
+    getRichTextEditPath,
+    type IColumnGroup,
+    type ICustomBlock,
+    type ICustomColumnGroup,
+    type ICustomDecorationForInterceptor,
+    type ICustomRangeForInterceptor,
+    type ICustomTable,
+    type IDisposable,
+    type IParagraph,
+    type ISectionBreak,
+    type ITable,
+    type ITextRun,
+    JSON1,
+    type JSONXActions,
+    type JSONXPath,
+    type Nullable,
+    TextX,
+    TextXActionType,
+    toDisposable,
 } from '@univerjs/core';
-import { DataStreamTreeNodeType, DataStreamTreeTokenType, toDisposable } from '@univerjs/core';
 import { BehaviorSubject } from 'rxjs';
 import { DataStreamTreeNode } from './data-stream-tree-node';
 
@@ -45,6 +53,74 @@ interface ITableNodeCache {
 interface ITextRunCacheBucket {
     runs: ITextRun[];
     isOrderedAndDisjoint: boolean;
+}
+
+interface IDataStreamMutationEdit {
+    offset: number;
+    deleteCount: number;
+    insertText: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value != null && !Array.isArray(value);
+}
+
+function pathsEqual(left: JSONXPath, right: JSONXPath): boolean {
+    return left.length === right.length && left.every((item, index) => item === right[index]);
+}
+
+function getDataStreamMutationEdits(
+    actions: JSONXActions,
+    expectedPath: JSONXPath
+): IDataStreamMutationEdit[] | null {
+    const cursor = JSON1.type.readCursor(actions);
+    const edits: IDataStreamMutationEdit[] = [];
+    let currentOffset = 0;
+    let componentCount = 0;
+    let isSupported = true;
+
+    cursor.traverse(null, (component) => {
+        componentCount++;
+        if (
+            componentCount !== 1 ||
+            component.et !== TextX.id ||
+            !pathsEqual(cursor.getPath(), expectedPath) ||
+            !Array.isArray(component.e)
+        ) {
+            isSupported = false;
+            return;
+        }
+
+        for (const action of component.e) {
+            if (!isRecord(action) || typeof action.len !== 'number' || !Number.isFinite(action.len) || action.len < 0) {
+                isSupported = false;
+                return;
+            }
+
+            if (action.t === TextXActionType.RETAIN) {
+                currentOffset += action.len;
+            } else if (action.t === TextXActionType.DELETE) {
+                edits.push({ offset: currentOffset, deleteCount: action.len, insertText: '' });
+            } else if (action.t === TextXActionType.INSERT) {
+                const dataStream = isRecord(action.body) ? action.body.dataStream : undefined;
+                if (
+                    typeof dataStream !== 'string' ||
+                    dataStream.length !== action.len ||
+                    new RegExp(DATA_STREAM_TREE_TOKEN_PATTERN_SOURCE).test(dataStream)
+                ) {
+                    isSupported = false;
+                    return;
+                }
+                edits.push({ offset: currentOffset, deleteCount: 0, insertText: dataStream });
+                currentOffset += action.len;
+            } else {
+                isSupported = false;
+                return;
+            }
+        }
+    });
+
+    return isSupported && componentCount === 1 ? edits : null;
 }
 
 const DATA_STREAM_TREE_TOKEN_PATTERN_SOURCE = `[${[
@@ -467,6 +543,26 @@ export class DocumentViewModel implements IDisposable {
         this._buildHeaderFooterViewModel();
     }
 
+    resetByValidatedTextMutation(documentDataModel: DocumentDataModel, actions: JSONXActions): boolean {
+        const edits = getDataStreamMutationEdits(actions, getRichTextEditPath(documentDataModel));
+        if (edits == null) {
+            return false;
+        }
+
+        for (const edit of edits) {
+            if (edit.deleteCount > 0 && !this._deletePlainText(edit.offset, edit.deleteCount)) {
+                return false;
+            }
+            if (edit.insertText.length > 0 && !this._insertPlainText(edit.offset, edit.insertText)) {
+                return false;
+            }
+        }
+
+        this._documentDataModel = documentDataModel;
+        this._buildAllCache();
+        return true;
+    }
+
     getSectionBreak(index: number) {
         return this._sectionBreakCache.get(index);
     }
@@ -591,6 +687,110 @@ export class DocumentViewModel implements IDisposable {
         this._buildCustomBlockCache();
         this._buildTableCache();
         this._buildColumnGroupCache();
+    }
+
+    private _insertPlainText(offset: number, text: string): boolean {
+        const target = this._findParagraphNode(offset, offset);
+        if (target == null) {
+            return false;
+        }
+
+        const nodes = this._collectTreeNodes();
+        const ancestors = this._collectAncestors(target);
+        for (const node of nodes) {
+            if (ancestors.has(node) || node.endIndex < offset || node.startIndex >= offset) {
+                continue;
+            }
+            return false;
+        }
+
+        target.insertText(text, offset);
+        for (const node of nodes) {
+            if (ancestors.has(node)) {
+                node.selfPlus(text.length, offset);
+            } else if (node.startIndex >= offset) {
+                node.plus(text.length);
+            }
+        }
+        return true;
+    }
+
+    private _deletePlainText(offset: number, deleteCount: number): boolean {
+        const endOffset = offset + deleteCount;
+        const target = this._findParagraphNode(offset, endOffset);
+        if (target == null) {
+            return false;
+        }
+
+        const nodes = this._collectTreeNodes();
+        const ancestors = this._collectAncestors(target);
+        for (const node of nodes) {
+            if (
+                ancestors.has(node) ||
+                node.endIndex < offset ||
+                node.startIndex >= endOffset
+            ) {
+                continue;
+            }
+            return false;
+        }
+
+        target.minus(offset, endOffset - 1);
+        target.blocks = target.blocks
+            .filter((blockOffset) => blockOffset < offset || blockOffset >= endOffset)
+            .map((blockOffset) => blockOffset >= endOffset ? blockOffset - deleteCount : blockOffset);
+        for (const node of nodes) {
+            if (node === target) {
+                continue;
+            }
+            if (ancestors.has(node)) {
+                node.selfPlus(-deleteCount, endOffset);
+            } else if (node.startIndex >= endOffset) {
+                node.plus(-deleteCount);
+            }
+        }
+        return true;
+    }
+
+    private _findParagraphNode(startOffset: number, endOffset: number): DataStreamTreeNode | null {
+        let match: DataStreamTreeNode | null = null;
+        for (const node of this._collectTreeNodes()) {
+            if (node.nodeType !== DataStreamTreeNodeType.PARAGRAPH) {
+                continue;
+            }
+
+            const containsStart = node.startIndex <= startOffset && startOffset <= node.endIndex;
+            const containsEmptyPosition = node.startIndex === startOffset && node.endIndex === startOffset - 1;
+            const containsEnd = endOffset <= startOffset || endOffset - 1 <= node.endIndex;
+            if ((!containsStart && !containsEmptyPosition) || !containsEnd) {
+                continue;
+            }
+
+            if (match == null || node.endIndex - node.startIndex < match.endIndex - match.startIndex) {
+                match = node;
+            }
+        }
+        return match;
+    }
+
+    private _collectTreeNodes(): DataStreamTreeNode[] {
+        const nodes: DataStreamTreeNode[] = [];
+        const visit = (node: DataStreamTreeNode): void => {
+            nodes.push(node);
+            node.children.forEach(visit);
+        };
+        this._children.forEach(visit);
+        return nodes;
+    }
+
+    private _collectAncestors(node: DataStreamTreeNode): Set<DataStreamTreeNode> {
+        const ancestors = new Set<DataStreamTreeNode>();
+        let current: Nullable<DataStreamTreeNode> = node;
+        while (current != null) {
+            ancestors.add(current);
+            current = current.parent;
+        }
+        return ancestors;
     }
 
     private _buildParagraphCache() {
