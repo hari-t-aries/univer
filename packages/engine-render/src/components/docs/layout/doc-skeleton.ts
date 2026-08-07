@@ -140,6 +140,7 @@ interface IIncrementalLayoutState {
     pendingSlicedTableBuild: Nullable<ISlicedTableSkeletonBuildState>;
     pendingParagraphCheckpoint: Nullable<IIncrementalParagraphCheckpoint>;
     stablePageCount: number;
+    finalizedPageCount: number;
     anchorPublished: boolean;
     lastPublishedPageCount: number;
     lastPublishedBlockCount: number;
@@ -760,6 +761,7 @@ export class DocumentSkeleton extends Skeleton {
             pendingSlicedTableBuild: null,
             pendingParagraphCheckpoint: null,
             stablePageCount: Math.max(0, incrementalStart.ctx.skeleton.pages.length - 1),
+            finalizedPageCount: Math.max(0, incrementalStart.ctx.skeleton.pages.length - 1),
             anchorPublished: false,
             lastPublishedPageCount: incrementalStart.ctx.skeleton.pages.length > 0
                 ? Math.max(0, incrementalStart.ctx.skeleton.pages.length - 1)
@@ -1176,6 +1178,17 @@ export class DocumentSkeleton extends Skeleton {
             state.priorityAnchor != null &&
             !state.anchorPublished;
         const canPublish = shouldPublishPriority || hasStablePageToPublish || hasStableBlockToPublish || state.complete;
+        const publishedPageCount = state.mode === 'continuous'
+            ? pageCount
+            : state.complete
+                ? state.reusedTail
+                    ? pageCount
+                    : shouldPublishPriority
+                        ? Math.max(state.lastPublishedPageCount, state.priorityPageIndex + 1)
+                        : Math.min(pageCount, state.lastPublishedPageCount + 1)
+                : shouldPublishPriority
+                    ? Math.max(state.lastPublishedPageCount, state.priorityPageIndex + 1)
+                    : Math.min(stableComputedPageCount, state.lastPublishedPageCount + 1);
         let didPublish = false;
         let didPublishAnchor = false;
         if (
@@ -1183,17 +1196,9 @@ export class DocumentSkeleton extends Skeleton {
             canPublish &&
             (!suppressPreAnchorPublication || shouldPublishPriority || state.complete)
         ) {
-            const publishedPageCount = state.mode === 'continuous'
-                ? pageCount
-                : state.complete
-                    ? state.reusedTail
-                        ? pageCount
-                        : shouldPublishPriority
-                            ? Math.max(state.lastPublishedPageCount, state.priorityPageIndex + 1)
-                            : Math.min(pageCount, state.lastPublishedPageCount + 1)
-                    : shouldPublishPriority
-                        ? Math.max(state.lastPublishedPageCount, state.priorityPageIndex + 1)
-                        : Math.min(stableComputedPageCount, state.lastPublishedPageCount + 1);
+            if (state.mode === 'paginated') {
+                this._finalizePaginatedPagesForPublication(state, publishedPageCount);
+            }
             const isFinalPublication = state.complete && publishedPageCount >= pageCount;
             if (isFinalPublication) {
                 this._lastCompleteSkeletonData = state.ctx.skeleton;
@@ -1299,6 +1304,25 @@ export class DocumentSkeleton extends Skeleton {
         setPageParent([...publishedActivePages, ...placeholderPages], published);
 
         return published;
+    }
+
+    private _finalizePaginatedPagesForPublication(
+        state: IIncrementalLayoutState,
+        publishedPageCount: number
+    ): void {
+        const { ctx } = state;
+        const endPageIndex = state.reusedTail
+            ? Math.min(publishedPageCount, state.priorityPageIndex + 1)
+            : publishedPageCount;
+        const pages = ctx.skeleton.pages.slice(state.finalizedPageCount, endPageIndex);
+        if (pages.length > 0) {
+            const startIndex = ctx.skeleton.pages[state.finalizedPageCount - 1]?.ed ?? -1;
+            updateBlockIndex(pages, startIndex, ctx.docsConfig.documentCompatibilityPolicy);
+            updateInlineDrawingCoordsAndBorder(ctx, pages);
+        }
+        state.finalizedPageCount = state.reusedTail
+            ? publishedPageCount
+            : Math.max(state.finalizedPageCount, endPageIndex);
     }
 
     getLayoutProgress(): Nullable<IDocumentLayoutProgress> {
@@ -2982,6 +3006,7 @@ export class DocumentSkeleton extends Skeleton {
         const dirtyPageIndex = this._findBodyPageIndex(ctx.skeleton.pages, layoutAnchor);
         const stablePrefixCount = Math.max(0, dirtyPageIndex);
         state.stablePageCount = Math.min(state.stablePageCount, stablePrefixCount);
+        state.finalizedPageCount = Math.min(state.finalizedPageCount, stablePrefixCount);
         state.lastPublishedPageCount = Math.min(state.lastPublishedPageCount, stablePrefixCount);
         state.lastPublishedBlockCount = Math.min(state.lastPublishedBlockCount, state.processedBlockCount);
         if (state.priorityPageIndex >= stablePrefixCount) {
@@ -2993,9 +3018,11 @@ export class DocumentSkeleton extends Skeleton {
         const { ctx } = state;
         const { skeleton } = ctx;
         removeDupPages(ctx);
-        updateBlockIndex(skeleton.pages, -1, ctx.docsConfig.documentCompatibilityPolicy);
         mergeContinuousDuplicatePages(skeleton.pages);
-        updateInlineDrawingCoordsAndBorder(ctx, skeleton.pages);
+        if (state.mode === 'continuous') {
+            updateBlockIndex(skeleton.pages, -1, ctx.docsConfig.documentCompatibilityPolicy);
+            updateInlineDrawingCoordsAndBorder(ctx, skeleton.pages);
+        }
         for (const hSkeMap of skeleton.skeHeaders.values()) {
             for (const page of hSkeMap.values()) {
                 updateInlineDrawingCoordsAndBorder(ctx, [page]);

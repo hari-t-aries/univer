@@ -15,7 +15,20 @@
  */
 
 import { cpuUsage } from 'node:process';
-import { createDocumentModelWithStyle, DocumentDataModel, DocumentFlavor, JSONX, LocaleService, TextX, TextXActionType } from '@univerjs/core';
+import {
+    createDocumentModelWithStyle,
+    DataStreamTreeTokenType,
+    DocumentDataModel,
+    DocumentFlavor,
+    DrawingTypeEnum,
+    JSONX,
+    LocaleService,
+    ObjectRelativeFromH,
+    ObjectRelativeFromV,
+    PositionedObjectLayoutType,
+    TextX,
+    TextXActionType,
+} from '@univerjs/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DocumentSkeleton } from '../components/docs/layout/doc-skeleton';
 import { DocumentViewModel } from '../components/docs/view-model/document-view-model';
@@ -172,6 +185,90 @@ describe('worker document layout session', () => {
         dataModel.dispose();
         targetModel.dispose();
         synchronousModel.dispose();
+        localeService.dispose();
+    });
+
+    it('publishes inline drawings with the page that owns their flow geometry', () => {
+        vi.stubGlobal('document', undefined);
+        vi.stubGlobal('OffscreenCanvas', class {
+            getContext() {
+                return {
+                    font: '',
+                    textBaseline: 'alphabetic',
+                    measureText(content: string) {
+                        return {
+                            width: content.length * 7,
+                            fontBoundingBoxAscent: 9,
+                            fontBoundingBoxDescent: 3,
+                            actualBoundingBoxAscent: 8,
+                            actualBoundingBoxDescent: 2,
+                        };
+                    },
+                };
+            }
+        });
+
+        const drawingId = 'inline-picture';
+        const content = [
+            `Before${DataStreamTreeTokenType.CUSTOM_BLOCK}after${DataStreamTreeTokenType.PARAGRAPH}`,
+            ...Array.from(
+                { length: 20 },
+                (_, index) => `Paragraph ${index} fills the following pages.${DataStreamTreeTokenType.PARAGRAPH}`
+            ),
+        ].join('');
+        const sourceModel = createDocumentModelWithStyle(content, {});
+        const snapshot = sourceModel.getSnapshot();
+        if (snapshot.body == null) {
+            throw new Error('Expected the drawing test document body.');
+        }
+        snapshot.body.customBlocks = [{
+            startIndex: content.indexOf(DataStreamTreeTokenType.CUSTOM_BLOCK),
+            blockId: drawingId,
+        }];
+        snapshot.drawings = {
+            [drawingId]: {
+                drawingId,
+                drawingType: DrawingTypeEnum.DRAWING_BLOCK,
+                unitId: snapshot.id,
+                subUnitId: snapshot.id,
+                layoutType: PositionedObjectLayoutType.INLINE,
+                docTransform: {
+                    angle: 0,
+                    positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 0 },
+                    positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 0 },
+                    size: { width: 100, height: 50 },
+                },
+            },
+        };
+        const dataModel = new DocumentDataModel(snapshot);
+        dataModel.updateDocumentStyle({ documentFlavor: DocumentFlavor.TRADITIONAL });
+        dataModel.updateDocumentDataPageSize(240, 180);
+        const localeService = new LocaleService();
+        const session = new DocumentLayoutSession(dataModel, localeService);
+        const generation = session.start({ reason: 'initial' });
+        const publishedDrawingIds = new Set<string>();
+        let result = session.step(generation, 0);
+        for (let step = 0; step < 1_000; step++) {
+            if (result.publication?.kind === 'page') {
+                for (const pagePublication of result.publication.pages) {
+                    for (const [publishedDrawingId] of pagePublication.page.skeDrawings) {
+                        publishedDrawingIds.add(publishedDrawingId);
+                    }
+                }
+            }
+            if (result.progress.complete) {
+                break;
+            }
+            result = session.step(generation, 0);
+        }
+
+        expect(result.progress).toMatchObject({ complete: true, cancelled: false });
+        expect(result.progress.pageCount).toBeGreaterThan(1);
+        expect(publishedDrawingIds).toEqual(new Set([drawingId]));
+
+        session.dispose();
+        dataModel.dispose();
+        sourceModel.dispose();
         localeService.dispose();
     });
 
