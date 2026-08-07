@@ -212,6 +212,7 @@ export function doesDocMutationRequireLayout(
 
 export class DocRenderController extends RxDisposable implements IRenderModule {
     private readonly _layoutCoordinator = new DocLayoutCoordinatorService();
+    private _layoutRequestId = 0;
     private _reservedLayoutWidth = 0;
     private _reservedLayoutHeight = 0;
 
@@ -289,6 +290,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             invalidation?: IDocumentLayoutInvalidation;
         }
     ) {
+        const layoutRequestId = ++this._layoutRequestId;
         const isInitialLayout = options.reason === 'initial';
         const docsComponent = this._context.mainComponent;
         if (!(docsComponent instanceof Documents)) {
@@ -307,7 +309,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             this._reservedLayoutHeight = 0;
         }
 
-        const callbacks = {
+        const createCallbacks = (refreshIncompleteAnchorSelection: boolean) => ({
             onProgress: (
                 progress: IDocumentLayoutProgress,
                 publication?: Parameters<DocumentSkeleton['applyLayoutPublication']>[0] | null
@@ -333,7 +335,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                     this._refreshPagePositionAndSelection();
                 } else if (isInitialLayout) {
                     this._refreshPagePosition();
-                } else if (progress.didPublishAnchor) {
+                } else if (progress.didPublishAnchor && refreshIncompleteAnchorSelection) {
                     // The foreground pass replaces the edited page's line and glyph objects.
                     // Rebuild the caret/selection immediately from its stable document offsets;
                     // otherwise TextRange keeps drawing against the previous page objects until
@@ -348,23 +350,48 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 this._context.mainComponent?.makeDirty(true);
                 this._context.components.get(DOCS_VIEW_KEY.BACKGROUND)?.makeDirty(true);
             },
-        };
+        });
+        const mainThreadCallbacks = createCallbacks(true);
         if (this._docLayoutExecutorService.getExecutor() == null) {
-            this._layoutCoordinator.schedule(skeleton, options, callbacks);
+            this._layoutCoordinator.schedule(skeleton, options, mainThreadCallbacks);
             return;
         }
 
-        this._layoutCoordinator.scheduleWorker(
-            unitId,
-            skeleton,
-            this._docLayoutExecutorService,
-            options,
-            callbacks,
-            (error: unknown) => {
-                this._logService.error('[DocRenderController]: Worker layout failed; using main-thread layout.', error);
-                this._layoutCoordinator.schedule(skeleton, options, callbacks);
+        const scheduleWorker = () => {
+            if (layoutRequestId !== this._layoutRequestId) {
+                return;
             }
-        );
+
+            this._layoutCoordinator.scheduleWorker(
+                unitId,
+                skeleton,
+                this._docLayoutExecutorService,
+                options,
+                createCallbacks(false),
+                (error: unknown) => {
+                    this._logService.error('[DocRenderController]: Worker layout failed; using main-thread layout.', error);
+                    this._layoutCoordinator.schedule(skeleton, options, mainThreadCallbacks);
+                }
+            );
+        };
+
+        if (isInitialLayout) {
+            scheduleWorker();
+            return;
+        }
+
+        let didHandOffTail = false;
+        this._layoutCoordinator.schedule(skeleton, options, {
+            onProgress: (progress) => {
+                mainThreadCallbacks.onProgress(progress);
+                if (didHandOffTail || progress.complete || !progress.didPublishAnchor) {
+                    return;
+                }
+
+                didHandOffTail = true;
+                queueMicrotask(scheduleWorker);
+            },
+        });
     }
 
     private _addNewRender() {

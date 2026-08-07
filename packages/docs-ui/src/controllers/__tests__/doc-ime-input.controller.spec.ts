@@ -32,6 +32,67 @@ function createRange() {
 }
 
 describe('doc ime input controller', () => {
+    it('preserves composition state while the previous IME command is still pending', async () => {
+        const onCompositionstart$ = new Subject<any>();
+        const onCompositionupdate$ = new Subject<any>();
+        const onCompositionend$ = new Subject<any>();
+        const activeRange = createRange();
+        let storedActiveRange: any = null;
+        let resolveFirstCommand: ((value: boolean) => void) | undefined;
+        const firstCommand = new Promise<boolean>((resolve) => {
+            resolveFirstCommand = resolve;
+        });
+
+        const docSelectionRenderService = {
+            onCompositionstart$,
+            onCompositionupdate$,
+            onCompositionend$,
+        };
+        const docImeInputManagerService = {
+            setActiveRange: vi.fn((range) => {
+                storedActiveRange = range;
+            }),
+            getActiveRange: vi.fn(() => storedActiveRange),
+            clearUndoRedoMutationParamsCache: vi.fn(),
+        };
+        const commandService = {
+            executeCommand: vi.fn()
+                .mockReturnValueOnce(firstCommand)
+                .mockResolvedValue(true),
+        };
+
+        new DocIMEInputController(
+            {
+                unitId: 'doc-unit',
+            } as never,
+            docSelectionRenderService as never,
+            docImeInputManagerService as never,
+            {
+                getSkeleton: vi.fn(() => ({})),
+            } as never,
+            {
+                emitStateChangeInfo: vi.fn(),
+            } as never,
+            commandService as never
+        );
+
+        onCompositionstart$.next({ activeRange });
+        onCompositionupdate$.next({ event: { data: '你' }, activeRange });
+        onCompositionupdate$.next({ event: { data: '你好' }, activeRange });
+
+        expect(commandService.executeCommand).toHaveBeenCalledTimes(2);
+        expect(commandService.executeCommand).toHaveBeenNthCalledWith(2, IMEInputCommand.id, {
+            unitId: 'doc-unit',
+            newText: '你好',
+            oldTextLen: 1,
+            isCompositionStart: false,
+            isCompositionEnd: false,
+        });
+
+        resolveFirstCommand?.(true);
+        await awaitTime(0);
+    });
+
     it('skips duplicate writes when compositionend data matches the last update', async () => {
         const onCompositionstart$ = new Subject<any>();
         const onCompositionupdate$ = new Subject<any>();

@@ -130,23 +130,24 @@ export class DocIMEInputController extends Disposable implements IRenderModule {
             return;
         }
 
-        await this._commandService.executeCommand(IMEInputCommand.id, {
+        const previousIMEContent = this._previousIMEContent;
+        const isCompositionStart = this._isCompositionStart;
+        const command = this._commandService.executeCommand(IMEInputCommand.id, {
             unitId,
             newText: content,
-            oldTextLen: this._previousIMEContent.length,
-            isCompositionStart: this._isCompositionStart,
+            oldTextLen: previousIMEContent.length,
+            isCompositionStart,
             isCompositionEnd: !isUpdate,
         });
 
         if (isUpdate) {
-            if (this._isCompositionStart) {
-                this._isCompositionStart = false;
-            }
-
+            this._isCompositionStart = false;
             this._previousIMEContent = content;
         } else {
             this._resetIME();
         }
+
+        await command;
     }
 
     // When the composition is canceled, we need to emit the state change info to update the selection and other states.

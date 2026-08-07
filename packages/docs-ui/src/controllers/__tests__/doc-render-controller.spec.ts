@@ -123,6 +123,7 @@ function createControllerFixture(options?: {
     }>;
     hasCompleteLayout?: boolean;
     initialSkeletonDataMissing?: boolean;
+    useWorker?: boolean;
     unitId?: string;
 }) {
     mockScrollBarProps.length = 0;
@@ -171,6 +172,9 @@ function createControllerFixture(options?: {
             };
         }),
         cancelIncrementalLayout: vi.fn(),
+        beginExternalLayout: vi.fn(),
+        cancelExternalLayout: vi.fn(),
+        applyLayoutPublication: vi.fn(),
         hasCompleteLayout: vi.fn(() => options?.hasCompleteLayout ?? true),
         findNodePositionByCharIndex: vi.fn(() => ({
             page: options?.anchorPage ?? 0,
@@ -278,6 +282,14 @@ function createControllerFixture(options?: {
                 : skeletonManager),
         })),
     };
+    const layoutExecutorService = {
+        getExecutor: vi.fn(() => options?.useWorker ? {} : null),
+        startLayout: vi.fn(() => new Promise(() => {})),
+        stepLayout: vi.fn(),
+        publishBacklog: vi.fn(),
+        cancelLayout: vi.fn(() => Promise.resolve()),
+        disposeLayoutMount: vi.fn(() => Promise.resolve()),
+    };
 
     const Controller = DocRenderController as unknown as new (...args: unknown[]) => DocRenderController;
     const controller = new Controller(
@@ -306,7 +318,7 @@ function createControllerFixture(options?: {
             })),
         },
         { darkMode$ },
-        { getExecutor: vi.fn(() => null) },
+        layoutExecutorService,
         { error: vi.fn() }
     );
 
@@ -321,6 +333,7 @@ function createControllerFixture(options?: {
         backScrollController,
         pageLayoutService,
         selectionManager,
+        layoutExecutorService,
     };
 }
 
@@ -479,6 +492,38 @@ describe('doc render controller', () => {
 
         expect(pageLayoutService.calculatePagePosition).not.toHaveBeenCalled();
         expect(selectionManager.refreshSelection).toHaveBeenCalledTimes(1);
+    });
+
+    it('publishes the edited page on the main thread before handing the tail to the Worker', async () => {
+        const { commandCallbacks, controller, layoutExecutorService, selectionManager, skeletonManager } = createControllerFixture({
+            useWorker: true,
+            layoutProgress: [{
+                complete: false,
+                anchorReady: true,
+                elapsedTime: 1,
+            }],
+        });
+        const skeleton = skeletonManager.getSkeleton();
+
+        commandCallbacks[0]({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                actions: [],
+            },
+        } satisfies ICommandInfo);
+
+        expect(skeleton.startIncrementalLayout).toHaveBeenCalledTimes(1);
+        expect(skeleton.beginExternalLayout).not.toHaveBeenCalled();
+
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        await Promise.resolve();
+
+        expect(selectionManager.refreshSelection).toHaveBeenCalledTimes(1);
+        expect(skeleton.beginExternalLayout).toHaveBeenCalledWith({ reason: 'edit', anchor: undefined, invalidation: undefined });
+        expect(layoutExecutorService.startLayout).toHaveBeenCalledTimes(1);
+
+        controller.dispose();
     });
 
     it('derives the incremental anchor from a body TextX edit when text ranges are absent', async () => {
