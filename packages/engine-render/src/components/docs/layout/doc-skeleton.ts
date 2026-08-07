@@ -1635,25 +1635,23 @@ export class DocumentSkeleton extends Skeleton {
             }
             setPageParent(placeholderPages, skeletonData);
         }
-        const requiresRecovery = progress.complete &&
-            (this._externalProtectedPages?.pendingReplacements.size ?? 0) > 0;
-        if (progress.complete && !requiresRecovery) {
+        const pendingProtectedPages = this._externalProtectedPages?.pendingReplacements;
+        const didReplaceProtectedPages = progress.complete && (pendingProtectedPages?.size ?? 0) > 0;
+        if (progress.complete) {
+            for (const [pageIndex, replacementPage] of pendingProtectedPages ?? []) {
+                skeletonData.pages[pageIndex] = replacementPage;
+            }
             skeletonData.pages.length = progress.pageCount;
             this._lastCompleteSkeletonData = skeletonData;
             this._pendingInvalidationAnchor = null;
             this._externalProtectedPages = null;
-        }
-        if (requiresRecovery) {
-            for (const [pageIndex, protectedPage] of this._externalProtectedPages?.pages ?? []) {
-                skeletonData.pages[pageIndex] = protectedPage.page;
-            }
         }
 
         this._skeletonData = skeletonData;
         this._externalLayoutProgress = progress.complete ? null : progress;
         this._dirty$.next(true);
         this._layoutProgress$.next(progress);
-        return { requiresRecovery };
+        return { didReplaceProtectedPages };
     }
 
     /**

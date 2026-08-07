@@ -188,7 +188,7 @@ describe('worker document layout session', () => {
         localeService.dispose();
     });
 
-    it('keeps an interactive main-thread page mounted while Worker pages reconcile around it', () => {
+    it('keeps an interactive page mounted until the complete Worker layout is adopted atomically', () => {
         vi.stubGlobal('document', undefined);
         vi.stubGlobal('OffscreenCanvas', class {
             getContext() {
@@ -262,9 +262,24 @@ describe('worker document layout session', () => {
             invalidation: { oldStart: anchor, oldEnd: anchor, newEnd: anchor + 1 },
         });
         let workerResult = session.step(workerGeneration, 0);
+        let changedProtectedPublication = false;
+        let didReplaceProtectedPages = false;
         for (let step = 0; step < 2_000; step++) {
             if (workerResult.publication != null) {
-                targetSkeleton.applyLayoutPublication(workerResult.publication, workerResult.progress);
+                if (workerResult.publication.kind === 'page' && !changedProtectedPublication) {
+                    const protectedPublication = workerResult.publication.pages.find(
+                        (page) => page.pageIndex === protectedPageIndex
+                    );
+                    if (protectedPublication != null) {
+                        protectedPublication.page.pageWidth += 1;
+                        changedProtectedPublication = true;
+                    }
+                }
+                const applyResult = targetSkeleton.applyLayoutPublication(workerResult.publication, workerResult.progress);
+                didReplaceProtectedPages ||= applyResult.didReplaceProtectedPages;
+                if (!workerResult.progress.complete) {
+                    expect(targetSkeleton.getSkeletonData()?.pages[protectedPageIndex]).toBe(protectedPage);
+                }
             }
             if (workerResult.progress.complete) {
                 break;
@@ -273,7 +288,9 @@ describe('worker document layout session', () => {
         }
 
         expect(workerResult.progress.complete).toBe(true);
-        expect(targetSkeleton.getSkeletonData()?.pages[protectedPageIndex]).toBe(protectedPage);
+        expect(changedProtectedPublication).toBe(true);
+        expect(didReplaceProtectedPages).toBe(true);
+        expect(targetSkeleton.getSkeletonData()?.pages[protectedPageIndex]).not.toBe(protectedPage);
         expect(targetSkeleton.getSkeletonData()?.pages[protectedPageIndex]?.isLayoutPlaceholder).not.toBe(true);
 
         session.dispose();

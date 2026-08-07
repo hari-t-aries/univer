@@ -32,7 +32,7 @@ export interface IDocumentLayoutProtectedPageRange {
 }
 
 export interface IDocumentLayoutApplyResult {
-    requiresRecovery: boolean;
+    didReplaceProtectedPages: boolean;
 }
 
 export interface IDocumentLayoutProgress {

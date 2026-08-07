@@ -141,13 +141,6 @@ function isRichTextEditingMutationParams(value: unknown): value is IRichTextEdit
 
 const EDIT_WORKER_RESUME_DELAY_MS = 150;
 
-class DocLayoutConvergenceError extends Error {
-    constructor() {
-        super('The document layout Worker did not converge with the active interaction pages.');
-        this.name = 'DocLayoutConvergenceError';
-    }
-}
-
 interface IDocLayoutViewportAnchor {
     offset: number;
     relativeLeft: number;
@@ -356,11 +349,16 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                     return;
                 }
 
+                const completionViewportAnchor = publication != null && progress.complete && !isInitialLayout &&
+                    this._recoveryViewportAnchor == null
+                    ? this._captureViewportAnchor(
+                        skeleton,
+                        options.priorityAnchor ?? options.anchor,
+                        undefined
+                    )
+                    : null;
                 if (publication != null) {
-                    const applyResult = skeleton.applyLayoutPublication(publication, progress);
-                    if (applyResult.requiresRecovery) {
-                        throw new DocLayoutConvergenceError();
-                    }
+                    skeleton.applyLayoutPublication(publication, progress);
                 }
 
                 // REFACTOR: @Jocs, should not use scroll bar to indicate a Zen Editor. refactor after support modern doc.
@@ -379,6 +377,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                     } else {
                         this._refreshPagePosition();
                     }
+                    this._restoreViewportAnchor(skeleton, completionViewportAnchor);
                     this._restoreRecoveryViewportAnchor(skeleton);
                 } else if (isInitialLayout) {
                     this._refreshPagePosition();
@@ -543,6 +542,17 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             return;
         }
         this._recoveryViewportAnchor = null;
+
+        this._restoreViewportAnchor(skeleton, captured);
+    }
+
+    private _restoreViewportAnchor(
+        skeleton: DocumentSkeleton,
+        captured: IDocLayoutViewportAnchor | null
+    ): void {
+        if (captured == null) {
+            return;
+        }
 
         const position = skeleton.findNodePositionByCharIndex(captured.offset);
         const docsComponent = this._context.mainComponent;

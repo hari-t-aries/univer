@@ -180,7 +180,7 @@ function createControllerFixture(options?: {
         cancelIncrementalLayout: vi.fn(),
         beginExternalLayout: vi.fn(),
         cancelExternalLayout: vi.fn(),
-        applyLayoutPublication: vi.fn(() => ({ requiresRecovery: false })),
+        applyLayoutPublication: vi.fn(() => ({ didReplaceProtectedPages: false })),
         hasCompleteLayout: vi.fn(() => options?.hasCompleteLayout ?? true),
         findNodePositionByCharIndex: vi.fn(() => ({
             page: options?.anchorPage ?? 0,
