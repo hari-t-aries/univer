@@ -23,11 +23,11 @@ import type {
     LocaleType,
     Nullable,
 } from '@univerjs/core';
-import type { IDocsCustomBlockRenderViewport } from '@univerjs/engine-render';
 import type {
+    IDocsCustomBlockRenderViewport,
     IDocumentLayoutSessionStartOptions,
     IDocumentLayoutStepResult,
-} from '@univerjs/engine-render/worker-layout';
+} from '@univerjs/engine-render';
 import type { IRichTextEditingMutationParams } from '../commands/mutations/core-editing.mutation';
 import {
     Disposable,
@@ -41,7 +41,9 @@ import {
     toDisposable,
     UniverInstanceType,
 } from '@univerjs/core';
-import { getDocsCustomBlockRenderViewport } from '@univerjs/engine-render';
+import {
+    getDocsCustomBlockRenderViewport,
+} from '@univerjs/engine-render';
 import { BehaviorSubject } from 'rxjs';
 import { RichTextEditingMutation } from '../commands/mutations/core-editing.mutation';
 

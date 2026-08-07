@@ -73,6 +73,27 @@ export type { IDocContentInsertRange } from './services/doc-content-insert.servi
 export { DocInterceptorService } from './services/doc-interceptor/doc-interceptor.service';
 export { DOC_INTERCEPTOR_POINT } from './services/doc-interceptor/interceptor-const';
 export {
+    DocLayoutExecutorService,
+    DocLayoutExecutorState,
+    DocLayoutExecutorType,
+    DocLayoutSessionStatus,
+} from './services/doc-layout-executor.service';
+export type {
+    IDocLayoutCancelRequest,
+    IDocLayoutCreateSessionRequest,
+    IDocLayoutDisposeMountRequest,
+    IDocLayoutDisposeSessionRequest,
+    IDocLayoutExecutor,
+    IDocLayoutExecutorStatus,
+    IDocLayoutMountIdentity,
+    IDocLayoutMutationProjection,
+    IDocLayoutStartOptions,
+    IDocLayoutStartRequest,
+    IDocLayoutStartResult,
+    IDocLayoutStepRequest,
+    IDocLayoutStepResult,
+} from './services/doc-layout-executor.service';
+export {
     DOC_SELECTION_OPTION_PRESERVE_CARET,
     DocSelectionManagerService,
 } from './services/doc-selection-manager.service';

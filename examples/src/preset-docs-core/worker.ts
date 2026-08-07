@@ -1,3 +1,3 @@
-import { startDocsLayoutWorker } from '@univerjs/docs-layout-worker/worker';
+import { startDocsLayoutWorker } from '@univerjs/docs-layout-worker';
 
 startDocsLayoutWorker();

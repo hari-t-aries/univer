@@ -26,6 +26,7 @@ import type {
     DocumentSkeleton,
     IDocsCustomBlockRenderViewport,
     IDocsTableRenderViewport,
+    IDocumentLayoutProgress,
     IDocumentSkeletonCached,
     IDocumentSkeletonHeaderFooter,
     IDocumentSkeletonPage,
@@ -35,7 +36,6 @@ import type {
     IRenderContext,
     IRenderModule,
 } from '@univerjs/engine-render';
-import type { IDocumentLayoutProgress } from '@univerjs/engine-render/layout-types';
 import {
     AlignTypeH,
     AlignTypeV,

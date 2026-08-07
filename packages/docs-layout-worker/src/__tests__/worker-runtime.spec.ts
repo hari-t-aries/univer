@@ -22,7 +22,7 @@ import {
     ObjectRelativeFromV,
     PositionedObjectLayoutType,
 } from '@univerjs/core';
-import { DocLayoutSessionStatus } from '@univerjs/docs/layout-executor';
+import { DocLayoutSessionStatus } from '@univerjs/docs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DocsLayoutWorkerRuntime } from '../worker';
 

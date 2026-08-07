@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-import type { IDocLayoutMountIdentity, IDocLayoutStartResult } from '@univerjs/docs/layout-executor';
-import type { IDocumentLayoutProgress } from '@univerjs/engine-render/layout-types';
+import type { IDocLayoutMountIdentity, IDocLayoutStartResult } from '@univerjs/docs';
+import type { IDocumentLayoutProgress } from '@univerjs/engine-render';
 import type { DocumentLayoutSchedulingSkeleton } from '../doc-layout-coordinator.service';
-import { DocLayoutSessionStatus } from '@univerjs/docs/layout-executor';
+import { DocLayoutSessionStatus } from '@univerjs/docs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocLayoutCoordinatorService } from '../doc-layout-coordinator.service';
 

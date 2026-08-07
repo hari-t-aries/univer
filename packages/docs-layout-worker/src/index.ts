@@ -24,18 +24,18 @@ import type {
     IDocLayoutStartResult,
     IDocLayoutStepRequest,
     IDocLayoutStepResult,
-} from '@univerjs/docs/layout-executor';
+} from '@univerjs/docs';
 import type { IMessageProtocol } from '@univerjs/rpc';
 import type {
     IDocsLayoutWorkerCapabilities,
     IDocsLayoutWorkerRuntime,
 } from './protocol';
 import { DependentOn, Disposable, Inject, Injector, Plugin } from '@univerjs/core';
-import { UniverDocsPlugin } from '@univerjs/docs';
 import {
     DocLayoutExecutorService,
     DocLayoutExecutorType,
-} from '@univerjs/docs/layout-executor';
+    UniverDocsPlugin,
+} from '@univerjs/docs';
 import { FontCache } from '@univerjs/engine-render';
 import { ChannelService, toModule } from '@univerjs/rpc';
 import { Observable, shareReplay } from 'rxjs';
@@ -201,3 +201,5 @@ export class UniverDocsLayoutWorkerPlugin extends Plugin {
         this._worker = null;
     }
 }
+
+export { startDocsLayoutWorker } from './worker';

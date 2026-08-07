@@ -19,13 +19,12 @@ import type {
     IDocLayoutMountIdentity,
     IDocLayoutStartOptions,
     IDocLayoutStepResult,
-} from '@univerjs/docs/layout-executor';
-import type { DocumentSkeleton } from '@univerjs/engine-render';
-import type { DocumentLayoutReason, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from '@univerjs/engine-render/layout-types';
+} from '@univerjs/docs';
+import type { DocumentLayoutReason, DocumentSkeleton, IDocumentLayoutInvalidation, IDocumentLayoutProgress } from '@univerjs/engine-render';
 import { Disposable } from '@univerjs/core';
 import {
     DocLayoutSessionStatus,
-} from '@univerjs/docs/layout-executor';
+} from '@univerjs/docs';
 
 const FOREGROUND_BUDGET_MS = 8;
 const WORKER_FOREGROUND_BUDGET_MS = 32;

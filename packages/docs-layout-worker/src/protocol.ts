@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { DocLayoutExecutorType, IDocLayoutExecutor } from '@univerjs/docs/layout-executor';
+import type { DocLayoutExecutorType, IDocLayoutExecutor } from '@univerjs/docs';
 
 export const DOCS_LAYOUT_WORKER_CHANNEL = 'univer.docs-layout-worker';
 export const DOCS_LAYOUT_WORKER_PROTOCOL_VERSION = 1;

@@ -24,8 +24,10 @@ import type {
     IDocLayoutStartResult,
     IDocLayoutStepRequest,
     IDocLayoutStepResult,
-} from '@univerjs/docs/layout-executor';
-import type { IDocsCustomBlockRenderViewport } from '@univerjs/engine-render';
+} from '@univerjs/docs';
+import type {
+    IDocsCustomBlockRenderViewport,
+} from '@univerjs/engine-render';
 import type { IMessageProtocol } from '@univerjs/rpc';
 import type {
     IDocsLayoutWorkerCapabilities,
@@ -35,9 +37,12 @@ import { DocumentDataModel, LocaleService } from '@univerjs/core';
 import {
     DocLayoutExecutorType,
     DocLayoutSessionStatus,
-} from '@univerjs/docs/layout-executor';
-import { FontCache, setDocsCustomBlockRenderViewportProvider } from '@univerjs/engine-render';
-import { DocumentLayoutSession } from '@univerjs/engine-render/worker-layout';
+} from '@univerjs/docs';
+import {
+    DocumentLayoutSession,
+    FontCache,
+    setDocsCustomBlockRenderViewportProvider,
+} from '@univerjs/engine-render';
 import { ChannelService, fromModule } from '@univerjs/rpc';
 import { Observable, shareReplay } from 'rxjs';
 import {
