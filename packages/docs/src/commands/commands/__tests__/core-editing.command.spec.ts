@@ -228,6 +228,31 @@ describe('core editing commands', () => {
         expect(testBed.doc.getSnapshot().headers?.['header-1'].body.dataStream).toBe('XHead\r\n');
     });
 
+    it('allows structure-preserving text edits in documents with legacy orphan custom-block tokens', () => {
+        testBed.univer.dispose();
+        testBed = createTestBed({
+            id: 'test',
+            body: {
+                dataStream: 'A\b\r\n',
+                paragraphs: [{ startIndex: 2, paragraphId: 'body' }],
+                sectionBreaks: [{ sectionId: 'section_fixture_109', startIndex: 3 }],
+            },
+            documentStyle: {},
+        });
+        commandService = testBed.get(ICommandService);
+
+        expect(commandService.syncExecuteCommand(InsertTextCommand.id, {
+            unitId: 'test',
+            body: { dataStream: 'X' },
+            range: {
+                startOffset: 1,
+                endOffset: 1,
+                collapsed: true,
+            },
+        })).toBe(true);
+        expect(testBed.doc.getBody()?.dataStream).toBe('AX\b\r\n');
+    });
+
     it('expands deletion to whole custom entities', () => {
         testBed.univer.dispose();
         testBed = createTestBed({

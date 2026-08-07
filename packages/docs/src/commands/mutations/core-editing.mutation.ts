@@ -98,11 +98,10 @@ export const RichTextEditingMutation: IMutation<IRichTextEditingMutationParams, 
         }
 
         // Step 1: Update Doc Data Model.
-        const validationRevision = documentDataModel.change$.value;
         const undoActions = JSONX.invertWithDoc(actions, documentDataModel.getSnapshot());
         documentDataModel.apply(actions);
         try {
-            validateDocStructureMutation(documentDataModel, segmentId, actions, undoActions, validationRevision);
+            validateDocStructureMutation(documentDataModel, segmentId, actions, undoActions);
         } catch (error) {
             documentDataModel.apply(undoActions);
             throw error;

@@ -49,8 +49,6 @@ const STRUCTURAL_DATA_STREAM_TOKENS = new Set<string>([
     DataStreamTreeTokenType.BLOCK_END,
     DataStreamTreeTokenType.CUSTOM_BLOCK,
 ]);
-const validatedSegmentRevisions = new WeakMap<DocumentDataModel, Map<string, number>>();
-
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value != null && !Array.isArray(value);
 }
@@ -171,30 +169,18 @@ function assertValidDocBodyStructure(documentDataModel: DocumentDataModel, segme
     throw new Error(`[DocStructure] ${segmentLabel}: ${detail}`);
 }
 
-function markSegmentRevisionValidated(documentDataModel: DocumentDataModel, segmentId: string): void {
-    let segmentRevisions = validatedSegmentRevisions.get(documentDataModel);
-    if (segmentRevisions == null) {
-        segmentRevisions = new Map();
-        validatedSegmentRevisions.set(documentDataModel, segmentRevisions);
-    }
-    segmentRevisions.set(segmentId, documentDataModel.change$.value);
-}
-
 export function validateDocStructureMutation(
     documentDataModel: DocumentDataModel,
     segmentId: string,
     actions: JSONXActions,
-    undoActions: JSONXActions,
-    previousRevision: number
+    undoActions: JSONXActions
 ): void {
     const editPath = getRichTextEditPath(documentDataModel, segmentId);
-    const preservesValidatedStructure =
-        validatedSegmentRevisions.get(documentDataModel)?.get(segmentId) === previousRevision &&
+    const preservesStructure =
         isStructurePreservingJSONXEdit(actions, editPath) &&
         isStructurePreservingJSONXEdit(undoActions, editPath);
 
-    if (!preservesValidatedStructure) {
+    if (!preservesStructure) {
         assertValidDocBodyStructure(documentDataModel, segmentId);
     }
-    markSegmentRevisionValidated(documentDataModel, segmentId);
 }
