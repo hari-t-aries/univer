@@ -1117,7 +1117,26 @@ export class SheetSkeleton extends Skeleton {
     }
 
     /**
-     * Here, offsetX and offsetY are the coordinates in the viewport, including the rowHeaderWidthAndMarginLeft and columnHeaderHeightAndMarginTop.
+     * Here, offsetX and offsetY are SCENE coordinates, including the rowHeaderWidthAndMarginLeft
+     * and columnHeaderHeightAndMarginTop — i.e. already unscaled and unscrolled.
+     *
+     * Both callers pass scene coordinates, not screen coordinates:
+     *   - `transformToDrawingPosition` (packages/sheets-drawing/src/basics/index.ts) passes a
+     *     drawing's `transform.left/top`, which live in scene space; and its inverse
+     *     `drawingPositionToTransform` reconstructs them from `attachRangeWithCoord`, which
+     *     likewise returns scene coordinates.
+     *   - `convertPositionCellToSheetOverGrid` (packages/sheets) does the same.
+     *
+     * Dividing by the viewport scale and adding the scroll offset therefore double-applies a
+     * transform the inputs never had. At any zoom != 1 or scroll != 0 the resulting anchor
+     * lands on the wrong row/column; when it lands on a zero-height (hidden) row,
+     * `drawingPositionToTransform`'s `startY === endY -> height = 0` guard fires and the
+     * drawing collapses to zero height on mouse-up. Keyboard moves are unaffected because
+     * `MoveDrawingsCommand` adjusts `transform.top` directly and never round-trips here.
+     *
+     * Passing identity scale/scroll keeps the header-offset subtraction (which the inputs DO
+     * include) while removing the spurious viewport transform. At zoom 1 with no scroll the
+     * behaviour is byte-identical to before.
      */
     getCellIndexAndOffsetByPosition(
         offsetX: number,
@@ -1131,11 +1150,11 @@ export class SheetSkeleton extends Skeleton {
         const { actualRow, actualColumn, startX, startY } = this.getCellWithCoordByOffset(
             offsetX,
             offsetY,
-            this._scaleX,
-            this._scaleY,
+            1,
+            1,
             {
-                x: this._scrollX,
-                y: this._scrollY,
+                x: 0,
+                y: 0,
             }
         );
 
